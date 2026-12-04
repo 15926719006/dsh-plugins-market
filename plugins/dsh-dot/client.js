@@ -1,15 +1,11 @@
 /**
  * Browser half of `@local/dsh-dot`.
  *
- * Two seats, same wiring as `workbench`:
- * - `sidebar.panellist`: the Dot entry in the left rail (id is also the page key)
- * - `main`: the whole page it opens onto
- *
- * The page is a window onto a real agent: it shows the Dot's name, whether it
- * is running, the instructions it works from, what it has done lately, and the
- * wake-up rules that make it act on its own. Talking to it goes through the Host
- * into its own Session, so the conversation is an ordinary DSH Session that the
- * user can also open in full.
+ * A conversation, not a control panel: the left rail carries the Dot entry, and
+ * the page it opens is a chat window — history bubbles, a composer, a paused
+ * pill — with the Dot's instructions and wake-up rules kept in a settings sheet
+ * behind one button. Talking here writes into the Dot's own Session, so the
+ * same conversation is also openable as a normal Session.
  *
  * @module @local/dsh-dot
  */
@@ -23,14 +19,14 @@ window.__ModuleLoader__.load({
     /** Left rail entry id, and the `main` key it selects. */
     const PANEL_ID = 'dot'
 
-    const STATE_ROUTE = '/api/dot/state'
+    const CHAT_ROUTE = '/api/dot/chat'
     const CONFIG_ROUTE = '/api/dot/config'
     const ASK_ROUTE = '/api/dot/ask'
     const OPEN_ROUTE = '/api/dot/open'
     const AUTOMATION_ROUTE = '/api/dot/automations'
 
-    /** How often the page re-reads the Dot's state. */
-    const POLL_MS = 4000
+    /** How often the window catches up with the Session. */
+    const POLL_MS = 1200
 
     const C = {
       base: 'var(--dsw-alias-bg-base)',
@@ -49,24 +45,155 @@ window.__ModuleLoader__.load({
     const styles = {
       page: {
         height: '100%',
-        overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
         background: C.base,
         color: C.label1,
-        font: '13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif',
+        font: '13px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif',
+        position: 'relative',
       },
-      shell: { maxWidth: 780, margin: '0 auto', padding: '30px 28px 64px' },
-      hero: { display: 'flex', alignItems: 'center', gap: 16, marginBottom: 22 },
-      name: { fontSize: 22, fontWeight: 650, letterSpacing: '-0.01em' },
-      sub: { fontSize: 12, color: C.label2, marginTop: 2 },
-      card: {
-        border: `1px solid ${C.border1}`,
-        borderRadius: 12,
+      topBar: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '14px 22px',
+        borderBottom: `1px solid ${C.border1}`,
+        background: C.base,
+        flex: 'none',
+      },
+      name: { fontSize: 15, fontWeight: 650, letterSpacing: '-0.01em' },
+      status: { fontSize: 11.5, color: C.label2 },
+      spacer: { flex: 1 },
+      ghost: {
+        appearance: 'none',
+        border: `1px solid ${C.border2}`,
+        background: 'transparent',
+        color: C.label2,
+        borderRadius: 8,
+        padding: '4px 10px',
+        fontSize: 12,
+        cursor: 'pointer',
+      },
+      scroll: { flex: 1, overflowY: 'auto', padding: '22px 22px 8px' },
+      column: { maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 },
+      day: { alignSelf: 'center', fontSize: 11.5, color: C.label2, margin: '6px 0 2px' },
+      userRow: { display: 'flex', justifyContent: 'flex-end' },
+      userBubble: {
+        maxWidth: '72%',
+        background: '#2f6bff',
+        color: '#fff',
+        borderRadius: '16px 16px 4px 16px',
+        padding: '9px 13px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+      },
+      botRow: { display: 'flex', gap: 10, alignItems: 'flex-start' },
+      botBubble: {
+        maxWidth: '78%',
         background: C.layer1,
-        padding: '14px 16px',
-        marginBottom: 14,
+        border: `1px solid ${C.border1}`,
+        borderRadius: '4px 16px 16px 16px',
+        padding: '9px 13px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
       },
-      cardTitle: { fontSize: 12, fontWeight: 600, color: C.label2, marginBottom: 10 },
-      row: { display: 'flex', gap: 8, alignItems: 'center' },
+      typing: {
+        display: 'inline-flex',
+        gap: 4,
+        alignItems: 'center',
+        color: C.label2,
+        fontSize: 12,
+        padding: '4px 2px',
+      },
+      composerWrap: { flex: 'none', padding: '10px 22px 18px' },
+      composer: {
+        maxWidth: 760,
+        margin: '0 auto',
+        display: 'flex',
+        alignItems: 'flex-end',
+        gap: 8,
+        border: `1px solid ${C.border2}`,
+        borderRadius: 22,
+        background: C.layer1,
+        padding: '7px 8px 7px 14px',
+      },
+      input: {
+        flex: 1,
+        minWidth: 0,
+        border: 'none',
+        outline: 'none',
+        background: 'transparent',
+        color: C.label1,
+        font: 'inherit',
+        fontSize: 13,
+        lineHeight: 1.55,
+        padding: '5px 0',
+        resize: 'none',
+        maxHeight: 140,
+      },
+      send: {
+        appearance: 'none',
+        border: 'none',
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        background: C.brand,
+        color: '#fff',
+        cursor: 'pointer',
+        flex: 'none',
+        fontSize: 15,
+      },
+      pausedPill: {
+        maxWidth: 760,
+        margin: '0 auto 8px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        fontSize: 12,
+        color: C.label2,
+      },
+      sheet: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: 360,
+        background: C.base,
+        borderLeft: `1px solid ${C.border1}`,
+        boxShadow: '-12px 0 32px rgba(0,0,0,.08)',
+        display: 'flex',
+        flexDirection: 'column',
+        padding: '16px 18px',
+        gap: 14,
+        overflowY: 'auto',
+        zIndex: 5,
+      },
+      sheetTitle: { fontSize: 13, fontWeight: 650 },
+      label: { fontSize: 11.5, color: C.label2, marginBottom: 6 },
+      textarea: {
+        width: '100%',
+        minHeight: 140,
+        resize: 'vertical',
+        border: `1px solid ${C.border2}`,
+        borderRadius: 8,
+        background: C.layer1,
+        color: C.label1,
+        padding: '8px 10px',
+        fontSize: 12,
+        font: 'inherit',
+        lineHeight: 1.6,
+      },
+      input2: {
+        flex: 1,
+        minWidth: 0,
+        border: `1px solid ${C.border2}`,
+        borderRadius: 8,
+        background: C.layer1,
+        color: C.label1,
+        padding: '6px 9px',
+        fontSize: 12,
+        font: 'inherit',
+      },
       button: {
         appearance: 'none',
         border: `1px solid ${C.border2}`,
@@ -87,57 +214,38 @@ window.__ModuleLoader__.load({
         fontSize: 12,
         cursor: 'pointer',
       },
-      input: {
-        flex: 1,
-        minWidth: 0,
-        border: `1px solid ${C.border2}`,
-        borderRadius: 8,
-        background: C.base,
-        color: C.label1,
-        padding: '6px 9px',
-        fontSize: 12,
-        font: 'inherit',
+      row: { display: 'flex', gap: 8, alignItems: 'center' },
+      rule: {
+        display: 'flex',
+        gap: 8,
+        alignItems: 'flex-start',
+        padding: '8px 0',
+        borderBottom: `1px solid ${C.border1}`,
       },
-      textarea: {
-        width: '100%',
-        minHeight: 96,
-        resize: 'vertical',
-        border: `1px solid ${C.border2}`,
-        borderRadius: 8,
-        background: C.base,
-        color: C.label1,
-        padding: '8px 10px',
-        fontSize: 12,
-        font: 'inherit',
-        lineHeight: 1.6,
-      },
-      pill: {
-        display: 'inline-flex',
+      empty: { fontSize: 12, color: C.label2 },
+      hero: {
+        alignSelf: 'center',
+        display: 'flex',
+        flexDirection: 'column',
         alignItems: 'center',
         gap: 6,
-        fontSize: 11,
-        padding: '2px 9px',
-        borderRadius: 999,
-        border: `1px solid ${C.border2}`,
+        marginTop: '14vh',
+        textAlign: 'center',
+      },
+      heroName: { fontSize: 18, fontWeight: 650, marginTop: 6 },
+      heroStatus: { fontSize: 12, color: C.label2 },
+      heroText: {
+        marginTop: 12,
+        maxWidth: 420,
+        fontSize: 12.5,
         color: C.label2,
-        background: C.layer2,
+        whiteSpace: 'pre-wrap',
+        lineHeight: 1.7,
       },
-      dot: (on) => ({ width: 6, height: 6, borderRadius: 999, background: on ? C.success : C.idle }),
-      activity: { display: 'flex', flexDirection: 'column', gap: 8 },
-      activityRow: { display: 'flex', gap: 10, alignItems: 'baseline' },
-      time: { fontSize: 11, color: C.label2, width: 52, flex: 'none' },
-      text: { flex: 1, minWidth: 0, wordBreak: 'break-word' },
-      empty: { fontSize: 12, color: C.label2 },
-      toast: {
-        position: 'sticky',
-        bottom: 12,
-        marginTop: 14,
-        fontSize: 12,
-        color: C.error,
-      },
+      toast: { fontSize: 12, color: C.error, marginTop: 6 },
     }
 
-    /** Dot's own face: the soft cloud from the reference, drawn once. */
+    /** Dot's face: the soft cloud from the reference. */
     function Face(props) {
       const size = typeof props?.size === 'number' ? props.size : 44
       return h('svg', {
@@ -148,12 +256,12 @@ window.__ModuleLoader__.load({
         style: { flex: 'none' },
       },
         h('defs', null,
-          h('linearGradient', { id: 'dot-cloud', x1: '0', y1: '0', x2: '0', y2: '1' },
+          h('linearGradient', { id: 'dot-face', x1: '0', y1: '0', x2: '0', y2: '1' },
             h('stop', { offset: '0', stopColor: '#f2f3fb' }),
             h('stop', { offset: '1', stopColor: '#d9dcef' }))),
         h('path', {
           d: 'M20 44c-6 0-10-4-10-9s4-9 9-9c1-7 7-12 14-12s13 5 14 12c5 0 9 4 9 9s-4 9-9 9H20z',
-          fill: 'url(#dot-cloud)',
+          fill: 'url(#dot-face)',
           stroke: '#c9cde4',
           strokeWidth: '1.2',
         }),
@@ -162,72 +270,158 @@ window.__ModuleLoader__.load({
       )
     }
 
-    const timeOf = (at) => {
+/** Inline markdown: `code`, **bold**, *italic*, [text](url). */
+    function inline(text, keyPrefix) {
+      const nodes = []
+      const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(\[[^\]]+\]\([^)]+\))/g
+      let last = 0
+      let match
+      let index = 0
+      while ((match = pattern.exec(text)) !== null) {
+        if (match.index > last) nodes.push(text.slice(last, match.index))
+        const token = match[0]
+        const key = keyPrefix + '-' + index
+        index += 1
+        if (token.startsWith('`')) {
+          nodes.push(h('code', {
+            key,
+            style: {
+              font: '12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
+              background: 'rgba(127,127,127,.14)',
+              borderRadius: 4,
+              padding: '1px 4px',
+            },
+          }, token.slice(1, -1)))
+        } else if (token.startsWith('**')) {
+          nodes.push(h('strong', { key }, token.slice(2, -2)))
+        } else if (token.startsWith('[')) {
+          const hit = /\[([^\]]+)\]\(([^)]+)\)/.exec(token)
+          nodes.push(h('a', { key, href: hit[2], target: '_blank', rel: 'noreferrer', style: { color: 'inherit', textDecoration: 'underline' } }, hit[1]))
+        } else {
+          nodes.push(h('em', { key }, token.slice(1, -1)))
+        }
+        last = match.index + token.length
+      }
+      if (last < text.length) nodes.push(text.slice(last))
+      return nodes
+    }
+
+    /** Block markdown: fenced code, headings, list items, paragraphs. */
+    function renderMarkdown(text, keyPrefix) {
+      const blocks = []
+      const parts = String(text).split(/```/)
+      parts.forEach((part, partIndex) => {
+        if (partIndex % 2 === 1) {
+          blocks.push(h('pre', {
+            key: keyPrefix + '-code' + partIndex,
+            style: {
+              margin: '6px 0',
+              padding: '8px 10px',
+              background: 'rgba(127,127,127,.12)',
+              borderRadius: 8,
+              overflowX: 'auto',
+              font: '12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
+              whiteSpace: 'pre',
+            },
+          }, part.replace(/^\n/, '').replace(/\n$/, '').replace(/^[a-zA-Z0-9+-]{1,12}\n/, '')))
+          return
+        }
+        const lines = part.split('\n')
+        let list = null
+        const flush = () => {
+          if (list === null) return
+          blocks.push(h('ul', { key: keyPrefix + '-ul' + blocks.length, style: { margin: '4px 0', paddingLeft: 18 } }, list))
+          list = null
+        }
+        lines.forEach((line, lineIndex) => {
+          const key = keyPrefix + '-' + partIndex + '-' + lineIndex
+          const trimmed = line.trim()
+          if (trimmed === '') { flush(); return }
+          if (/^[-*]\s+/.test(trimmed)) {
+            if (list === null) list = []
+            list.push(h('li', { key, style: { margin: '2px 0' } }, inline(trimmed.replace(/^[-*]\s+/, ''), key)))
+            return
+          }
+          flush()
+          if (/^#{1,6}\s+/.test(trimmed)) {
+            blocks.push(h('div', { key, style: { fontWeight: 650, margin: '8px 0 2px' } }, inline(trimmed.replace(/^#{1,6}\s+/, ''), key)))
+            return
+          }
+          blocks.push(h('p', { key, style: { margin: '4px 0' } }, inline(trimmed, key)))
+        })
+        flush()
+      })
+      return blocks
+    }
+
+    const clockOf = (at) => {
       const d = new Date(at)
       if (Number.isNaN(d.getTime())) return ''
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
     }
 
-    const ago = (at) => {
-      if (typeof at !== 'number' || at <= 0) return '还没跑过'
-      const minutes = Math.floor((Date.now() - at) / 60000)
-      if (minutes < 1) return '刚刚'
-      if (minutes < 60) return `${minutes} 分钟前`
-      const hours = Math.floor(minutes / 60)
-      if (hours < 24) return `${hours} 小时前`
-      return `${Math.floor(hours / 24)} 天前`
-    }
-
-    /** Where a Session id leads on this page. */
+    /** Open a Session in the ordinary conversation view. */
     function openSession(ctx, sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return
       try {
         const workspace = ctx.get('uiWorkspace')
         if (workspace !== undefined && typeof workspace.openSession === 'function') {
           workspace.openSession(sessionId)
-          return
         }
-      } catch {
-        // Fall through to the layout switcher below.
-      }
-      try {
-        ctx.get('layout')?.selectPanel?.(sessionId)
       } catch {
         // Nothing else to try.
       }
     }
 
-    /** The Dot page. */
-    function DotPage(props) {
+    function DotChat(props) {
+      const ctx = props?.ctx
       const [dot, setDot] = useState(null)
       const [draft, setDraft] = useState('')
-      const [message, setMessage] = useState('')
-      const [busy, setBusy] = useState(false)
+      const [pending, setPending] = useState([])
+      const [settingsOpen, setSettingsOpen] = useState(false)
+      const [instructions, setInstructions] = useState('')
       const [toast, setToast] = useState(null)
-      const [ruleMinutes, setRuleMinutes] = useState('30')
+      const [ruleMinutes, setRuleMinutes] = useState('180')
       const [rulePrompt, setRulePrompt] = useState('')
-      const dirty = useRef(false)
-
-      const ctx = props?.ctx
+      const scroller = useRef(null)
+      const atBottom = useRef(true)
 
       const load = useCallback(async () => {
         try {
-          const response = await fetch(STATE_ROUTE, { cache: 'no-store' })
+          const response = await fetch(CHAT_ROUTE, { cache: 'no-store' })
           const body = await response.json()
-          if (body?.ok === true && body.dot !== undefined) {
+          if (body?.ok === true) {
             setDot(body.dot)
-            if (!dirty.current) setDraft(body.dot.instructions ?? '')
+            if (settingsOpen === false) setInstructions(body.dot.instructions ?? '')
+            // A turn the Session has already recorded must not stay doubled
+            // behind the local optimistic copy.
+            const last = body.dot.messages[body.dot.messages.length - 1]
+            if (last?.role === 'user') setPending((list) => list.filter((item) => item.text !== last.text))
           }
-        } catch (error) {
-          setToast(`读取 Dot 状态失败：${error.message}`)
+        } catch {
+          // A missed poll is not worth a banner; the next one recovers.
         }
-      }, [])
+      }, [settingsOpen])
 
       useEffect(() => {
         void load()
         const timer = window.setInterval(() => { void load() }, POLL_MS)
         return () => window.clearInterval(timer)
       }, [load])
+
+      const messages = dot === null ? [] : [...dot.messages, ...pending]
+
+      useEffect(() => {
+        const node = scroller.current
+        if (node === null || atBottom.current === false) return
+        node.scrollTop = node.scrollHeight
+      }, [messages.length, dot?.running])
+
+      const onScroll = () => {
+        const node = scroller.current
+        if (node === null) return
+        atBottom.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80
+      }
 
       const post = async (route, payload) => {
         const response = await fetch(route, {
@@ -238,187 +432,183 @@ window.__ModuleLoader__.load({
         return response.json()
       }
 
-      const onSaveInstructions = async () => {
-        setBusy(true)
-        try {
-          const body = await post(CONFIG_ROUTE, { instructions: draft })
-          if (body?.ok === true) {
-            dirty.current = false
-            setDot(body.dot)
-            setToast('指令已保存')
-          } else {
-            setToast('保存失败')
-          }
-        } finally {
-          setBusy(false)
-        }
-      }
-
-      const onTogglePause = async () => {
-        setBusy(true)
-        try {
-          const body = await post(CONFIG_ROUTE, { paused: dot?.paused !== true })
-          if (body?.ok === true) setDot(body.dot)
-        } finally {
-          setBusy(false)
-        }
-      }
-
-      const onSay = async () => {
-        const text = message.trim()
-        if (text === '' || busy) return
-        setBusy(true)
+      const say = async () => {
+        const text = draft.trim()
+        if (text === '' || dot?.paused === true) return
+        setDraft('')
+        setPending((list) => [...list, { role: 'user', text, local: true }])
         try {
           const body = await post(ASK_ROUTE, { text })
-          if (body?.ok === true) {
-            setMessage('')
-            setToast('已交给 Dot')
-            void load()
-          } else {
+          if (body?.ok !== true) {
+            setPending([])
             setToast(`没发出去：${body?.error ?? '未知原因'}`)
+            return
           }
-        } finally {
-          setBusy(false)
-        }
-      }
-
-      const onOpen = async () => {
-        try {
-          const body = await post(OPEN_ROUTE, {})
-          if (body?.ok === true) openSession(ctx, body.sessionId)
-          else setToast(`打开失败：${body?.error ?? '未知原因'}`)
+          // The Session now owns this turn; drop the local copy once it shows up.
+          setTimeout(() => setPending([]), 2500)
+          void load()
         } catch (error) {
-          setToast(`打开失败：${error.message}`)
+          setPending([])
+          setToast(`没发出去：${error.message}`)
         }
       }
 
-      const onAddRule = async () => {
+      const togglePause = async () => {
+        const body = await post(CONFIG_ROUTE, { paused: dot?.paused !== true })
+        if (body?.ok === true) setDot((current) => ({ ...current, paused: body.dot.paused }))
+      }
+
+      const saveInstructions = async () => {
+        const body = await post(CONFIG_ROUTE, { instructions })
+        if (body?.ok === true) {
+          setToast('指令已保存')
+          void load()
+        } else setToast('保存失败')
+      }
+
+      const addRule = async () => {
         const minutes = Number(ruleMinutes)
         if (!Number.isFinite(minutes) || minutes < 1 || rulePrompt.trim() === '') {
-          setToast('自动化的间隔和指令都要填')
+          setToast('间隔和内容都要填')
           return
         }
         const body = await post(AUTOMATION_ROUTE, { action: 'add', everyMinutes: minutes, prompt: rulePrompt.trim() })
         if (body?.ok === true) {
-          setDot(body.dot)
           setRulePrompt('')
-          setToast('已加一条唤醒')
-        } else {
-          setToast('新增失败')
+          void load()
         }
       }
 
-      const onRemoveRule = async (id) => {
+      const removeRule = async (id) => {
         const body = await post(AUTOMATION_ROUTE, { action: 'remove', id })
-        if (body?.ok === true) setDot(body.dot)
+        if (body?.ok === true) void load()
       }
 
       if (dot === null) {
-        return h('div', { style: styles.page }, h('div', { style: styles.shell },
-          h('div', { style: styles.empty }, '正在读取 Dot…')))
+        return h('div', { style: styles.page },
+          h('div', { style: styles.scroll }, h('div', { style: styles.empty }, '正在读取 Dot…')))
       }
 
-      return h('div', { style: styles.page }, h('div', { style: styles.shell },
-        h('div', { style: styles.hero },
-          h(Face, { size: 52 }),
-          h('div', { style: { flex: 1, minWidth: 0 } },
+      const showTyping = dot.running || pending.length > 0
+      const lastIsUser = messages.length > 0 && messages[messages.length - 1].role === 'user'
+
+      return h('div', { style: styles.page },
+        h('div', { style: styles.topBar },
+          h(Face, { size: 38 }),
+          h('div', null,
             h('div', { style: styles.name }, dot.name),
-            h('div', { style: styles.sub }, '住在 DSH 里，替你盯事的那一个'),
+            h('div', { style: styles.status }, dot.paused === true ? '已暂停' : dot.running ? '正在想…' : '在线'),
           ),
-          h('span', { style: styles.pill },
-            h('span', { style: styles.dot(dot.paused !== true) }),
-            dot.paused === true ? '已暂停' : '运行中'),
-          h('button', { style: styles.button, onClick: onTogglePause, disabled: busy },
-            dot.paused === true ? '继续' : '暂停'),
-          h('button', { style: styles.button, onClick: onOpen }, '打开完整会话'),
+          h('span', { style: styles.spacer }),
+          h('button', { style: styles.ghost, onClick: togglePause }, dot.paused === true ? '继续' : '暂停'),
+          h('button', { style: styles.ghost, onClick: () => setSettingsOpen((open) => !open) }, '设置'),
+          h('button', { style: styles.ghost, onClick: async () => {
+            const body = await post(OPEN_ROUTE, {})
+            if (body?.ok === true) openSession(ctx, body.sessionId)
+          } }, '打开完整会话'),
         ),
 
-        h('div', { style: styles.card },
-          h('div', { style: styles.cardTitle }, '它的指令'),
-          h('textarea', {
-            style: styles.textarea,
-            value: draft,
-            placeholder: '告诉它你是谁、盯什么、什么情况该来找你。例如：每周五下午汇总本周需求单和 MR，草稿发我看，不要直接发出去。',
-            onChange: (event) => {
-              dirty.current = true
-              setDraft(event.target.value)
-            },
-          }),
-          h('div', { style: { ...styles.row, justifyContent: 'flex-end', marginTop: 10 } },
-            h('span', { style: { ...styles.sub, flex: 1 } }, dot.workspace),
-            h('button', { style: styles.primary, onClick: onSaveInstructions, disabled: busy }, '保存指令'),
+        h('div', { ref: scroller, style: styles.scroll, onScroll },
+          h('div', { style: styles.column },
+            messages.length === 0
+              ? h('div', { style: styles.hero },
+                  h(Face, { size: 76 }),
+                  h('div', { style: styles.heroName }, dot.name),
+                  h('div', { style: styles.heroStatus }, dot.paused === true ? '已暂停' : '在线'),
+                  h('div', { style: styles.heroText },
+                    '你好，Nemo。我是你的 dot，生活和工作里的那个助手。\n直接跟我说要做什么，或者在「设置」里给我写指令、加一条定期醒来的规则。'))
+              : messages.map((message, index) => message.role === 'user'
+                  ? h('div', { key: `u${index}`, style: styles.userRow },
+                      h('div', { style: styles.userBubble }, message.text))
+                  : h('div', { key: `a${index}`, style: styles.botRow },
+                      h(Face, { size: 26 }),
+                      h('div', { style: styles.botBubble }, renderMarkdown(message.text, `a${index}`)))),
+
+            showTyping && lastIsUser
+              ? h('div', { style: styles.botRow },
+                  h(Face, { size: 26 }),
+                  h('div', { style: styles.typing }, '正在想…'))
+              : null,
           ),
         ),
 
-        h('div', { style: styles.card },
-          h('div', { style: styles.cardTitle }, '和它说话'),
-          h('div', { style: styles.row },
-            h('input', {
+        h('div', { style: styles.composerWrap },
+          dot.paused === true
+            ? h('div', { style: styles.pausedPill },
+                h('span', null, '已暂停，它不会自己醒，也不接新活'),
+                h('button', { style: styles.ghost, onClick: togglePause }, '继续'))
+            : null,
+          h('div', { style: styles.composer },
+            h('textarea', {
               style: styles.input,
-              value: message,
-              placeholder: '交给 Dot 一件事，或者问它现在什么情况…',
-              disabled: dot.paused === true || busy,
-              onChange: (event) => setMessage(event.target.value),
+              rows: 1,
+              value: draft,
+              placeholder: dot.paused === true ? '已暂停' : '交给 Dot 一件事，或者问它现在什么情况…',
+              disabled: dot.paused === true,
+              onChange: (event) => setDraft(event.target.value),
               onKeyDown: (event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault()
-                  void onSay()
+                  void say()
                 }
               },
             }),
             h('button', {
-              style: styles.primary,
-              onClick: onSay,
-              disabled: dot.paused === true || busy || message.trim() === '',
-            }, '交给它'),
+              style: styles.send,
+              onClick: say,
+              disabled: dot.paused === true || draft.trim() === '',
+              title: '发送',
+            }, '↑'),
           ),
+          toast === null ? null : h('div', { style: styles.toast }, toast),
         ),
 
-        h('div', { style: styles.card },
-          h('div', { style: styles.cardTitle }, `唤醒规则 · ${dot.automations.length} 条`),
-          dot.automations.length === 0
-            ? h('div', { style: styles.empty }, '还没有。加一条，它就会自己按间隔醒过来做一次。')
-            : h('div', { style: styles.activity }, dot.automations.map((rule) => h('div', {
-                key: rule.id,
-                style: { ...styles.row, alignItems: 'flex-start' },
-              },
-                h('span', { style: { ...styles.pill, flex: 'none' } }, `每 ${rule.everyMinutes} 分钟`),
-                h('span', { style: { ...styles.text, color: rule.enabled === false ? C.label2 : C.label1 } }, rule.prompt),
-                h('span', { style: { ...styles.time, width: 'auto', flex: 'none' } }, ago(rule.lastRunAt)),
-                h('button', { style: styles.button, onClick: () => void onRemoveRule(rule.id) }, '删'),
-              ))),
-          h('div', { style: { ...styles.row, marginTop: dot.automations.length === 0 ? 10 : 14 } },
-            h('input', {
-              style: { ...styles.input, flex: 'none', width: 64 },
-              value: ruleMinutes,
-              onChange: (event) => setRuleMinutes(event.target.value),
-            }),
-            h('span', { style: { ...styles.sub, flex: 'none' } }, '分钟一次'),
-            h('input', {
-              style: styles.input,
-              value: rulePrompt,
-              placeholder: '醒来后做什么，例如：看有没有新的告警需要我处理',
-              onChange: (event) => setRulePrompt(event.target.value),
-            }),
-            h('button', { style: styles.button, onClick: onAddRule }, '加一条'),
+        settingsOpen === false ? null : h('div', { style: styles.sheet },
+          h('div', { style: { ...styles.row, justifyContent: 'space-between' } },
+            h('div', { style: styles.sheetTitle }, '它的设置'),
+            h('button', { style: styles.ghost, onClick: () => setSettingsOpen(false) }, '收起'),
           ),
+          h('div', null,
+            h('div', { style: styles.label }, '指令（它会一直照着做）'),
+            h('textarea', {
+              style: styles.textarea,
+              value: instructions,
+              placeholder: '我是谁、盯什么、什么情况来找我。比如：每周五下午汇总本周需求单和 MR，草稿给我看，不要直接发。',
+              onChange: (event) => setInstructions(event.target.value),
+            }),
+            h('div', { style: { ...styles.row, justifyContent: 'flex-end', marginTop: 8 } },
+              h('button', { style: styles.primary, onClick: saveInstructions }, '保存指令')),
+          ),
+          h('div', null,
+            h('div', { style: styles.label }, `唤醒规则 · ${dot.automations.length} 条`),
+            dot.automations.length === 0
+              ? h('div', { style: styles.empty }, '还没有。加了之后它会按间隔自己醒过来做一次。')
+              : dot.automations.map((rule) => h('div', { key: rule.id, style: styles.rule },
+                  h('div', { style: { flex: 1, minWidth: 0 } },
+                    h('div', { style: { fontSize: 12 } }, rule.prompt),
+                    h('div', { style: { ...styles.label, marginTop: 2 } }, `每 ${rule.everyMinutes} 分钟`),
+                  ),
+                  h('button', { style: styles.ghost, onClick: () => void removeRule(rule.id) }, '删'),
+                )),
+            h('div', { style: { ...styles.row, marginTop: 10 } },
+              h('input', {
+                style: { ...styles.input2, flex: 'none', width: 56 },
+                value: ruleMinutes,
+                onChange: (event) => setRuleMinutes(event.target.value),
+              }),
+              h('span', { style: { fontSize: 11.5, color: C.label2, flex: 'none' } }, '分钟'),
+              h('input', {
+                style: styles.input2,
+                value: rulePrompt,
+                placeholder: '醒来做什么',
+                onChange: (event) => setRulePrompt(event.target.value),
+              }),
+              h('button', { style: styles.ghost, onClick: addRule }, '加'),
+            ),
+          ),
+          h('div', { style: styles.label }, `会话 ${dot.sessionId ?? '（还没建）'}`),
         ),
-
-        h('div', { style: styles.card },
-          h('div', { style: styles.cardTitle }, '最近动态'),
-          dot.activity.length === 0
-            ? h('div', { style: styles.empty }, '还没有。给它一件事，或者让它醒一次。')
-            : h('div', { style: styles.activity }, dot.activity.slice(0, 12).map((item, index) => h('div', {
-                key: `${item.at}-${index}`,
-                style: styles.activityRow,
-              },
-                h('span', { style: styles.time }, timeOf(item.at)),
-                h('span', { style: styles.text }, `${item.kind === 'wake' ? '自己醒了' : '你说了'}：${item.text}`),
-              ))),
-        ),
-
-        toast === null ? null : h('div', { style: styles.toast }, toast),
-      ))
+      )
     }
 
     /** Left rail icon: the same face, small. */
@@ -452,7 +642,7 @@ window.__ModuleLoader__.load({
         label: 'Dot',
       }, DotIcon)
 
-      seat('main', 'main', { name: 'main', key: PANEL_ID, id: PANEL_ID }, (props) => h(DotPage, { ...props, ctx }))
+      seat('main', 'main', { name: 'main', key: PANEL_ID, id: PANEL_ID }, (props) => h(DotChat, { ...props, ctx }))
 
       return undefined
     }

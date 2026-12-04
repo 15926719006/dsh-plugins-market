@@ -58,3 +58,30 @@ test('the activity log keeps the newest first and bounded', () => {
   assert.equal(state.activity[0].text, '49')
   assert.ok(state.activity.length <= 40)
 })
+
+const { conversationOf, textOf } = _internals
+
+test('only the human\'s own words become user bubbles', () => {
+  const events = [
+    { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } },
+    { type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'plugin' }, content: [{ type: 'text', text: 'injected' }] } },
+    { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'hello' }] } } },
+  ]
+  const { messages } = conversationOf(events)
+  assert.deepEqual(messages, [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'hello' }])
+})
+
+test('a running turn is visible until it ends', () => {
+  assert.equal(conversationOf([{ type: 'turn/start' }]).running, true)
+  assert.equal(conversationOf([{ type: 'turn/start' }, { type: 'turn/end' }]).running, false)
+})
+
+test('replacement surfaces are skipped and text blocks are joined', () => {
+  const events = [
+    { type: 'assistant/message', surfaceOp: 'replace', data: { message: { content: [{ type: 'text', text: 'old' }] } } },
+    { type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] } } },
+  ]
+  assert.deepEqual(conversationOf(events).messages, [{ role: 'assistant', text: 'a\nb' }])
+  assert.equal(textOf('  plain  '), 'plain')
+  assert.equal(textOf(undefined), '')
+})

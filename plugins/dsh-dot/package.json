@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-dot",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "A personal Dot inside DSH: a named companion agent with its own Session, instructions, activity and wake-up rules.",

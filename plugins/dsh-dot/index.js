@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto'
 export const name = 'dot'
 
 /** Services this row needs; without them the plugin stays off. */
-export const inject = ['connection', 'sessionController']
+export const inject = ['connection', 'sessionController', 'sessionQuery']
 
 const DIR = join(homedir(), '.dsh', 'dot')
 const WORKSPACE = join(DIR, 'workspace')
@@ -34,6 +34,7 @@ const CONFIG_ROUTE = '/api/dot/config'
 const ASK_ROUTE = '/api/dot/ask'
 const OPEN_ROUTE = '/api/dot/open'
 const AUTOMATION_ROUTE = '/api/dot/automations'
+const CHAT_ROUTE = '/api/dot/chat'
 
 /** How often the wake-up clock is checked. */
 const TICK_MS = 30_000
@@ -175,6 +176,60 @@ function dueAutomations(state, now) {
   })
 }
 
+/** Flatten one message's content blocks into readable text. */
+function textOf(content) {
+  if (typeof content === 'string') return content.trim()
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n')
+    .trim()
+}
+
+/**
+ * Turn a Session's events into the bubbles the page draws.
+ * @param events - chronological Session events.
+ * @returns the messages, and whether a turn is still running.
+ */
+function conversationOf(events) {
+  const messages = []
+  let running = false
+  for (const event of Array.isArray(events) ? events : []) {
+    if (event === null || typeof event !== 'object') continue
+    if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') continue
+    if (event.type === 'turn/start') { running = true; continue }
+    if (event.type === 'turn/end') { running = false; continue }
+    if (event.type === 'user/message') {
+      const data = event.data
+      // Only the human's own words, never injected context.
+      if (data?.source?.kind !== 'user') continue
+      const text = textOf(data.content)
+      if (text !== '') messages.push({ role: 'user', text })
+      continue
+    }
+    if (event.type === 'assistant/message') {
+      const text = textOf(event.data?.message?.content)
+      if (text !== '') messages.push({ role: 'assistant', text })
+    }
+  }
+  return { messages, running }
+}
+
+/** Read one Session's conversation, cold or live, without subscribing. */
+async function readConversation(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return { messages: [], running: false }
+  const observation = await ctx.sessionQuery.observeSession(sessionId, {
+    signal: new AbortController().signal,
+    projectionMode: 'none',
+  })
+  try {
+    return conversationOf(observation?.events)
+  } finally {
+    observation?.[Symbol.dispose]?.()
+  }
+}
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -226,6 +281,33 @@ export function apply(ctx) {
       return json({ ok: true, dot: view(state) })
     },
   }), 'dot: state route')
+
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: CHAT_ROUTE,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async () => {
+      try {
+        const state = await readState()
+        const chat = await readConversation(ctx, state.sessionId)
+        return json({
+          ok: true,
+          dot: {
+            name: state.name,
+            paused: state.paused,
+            instructions: state.instructions,
+            sessionId: state.sessionId,
+            automations: state.automations,
+            messages: chat.messages,
+            running: chat.running,
+          },
+        })
+      } catch (error) {
+        ctx.logger?.warn?.(`dot: chat failed: ${String(error)}`)
+        return json({ ok: false, error: 'chat failed' }, 500)
+      }
+    },
+  }), 'dot: chat route')
 
   ctx.effect(() => ctx.connection.fetch.register({
     path: CONFIG_ROUTE,
@@ -352,4 +434,4 @@ export function apply(ctx) {
 }
 
 /** Pure helpers the plugin tests exercise without a Host. */
-export const _internals = { dueAutomations, view, PERSONA, DEFAULTS, note, MIN_EVERY_MINUTES }
+export const _internals = { dueAutomations, view, PERSONA, DEFAULTS, note, conversationOf, textOf, MIN_EVERY_MINUTES }
