@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dot Companion",
+    "description": "A named companion inside DSH with its own Session, instructions, activity log and wake-up rules — it wakes on its own and does the work, instead of being another chat box."
+  }
+}

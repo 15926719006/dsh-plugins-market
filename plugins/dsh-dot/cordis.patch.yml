@@ -1,0 +1,6 @@
+# Bundle patch: one Host row that owns the Dot state file, the Session it
+# speaks in, and the wake-up clock. The browser half is declared through
+# package.json's dsh.client section.
+- insert:
+    - id: dot
+      name: '@local/dsh-dot'

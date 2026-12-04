@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Dot">
+  <defs>
+    <linearGradient id="dot-cloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f5fc"/>
+      <stop offset="1" stop-color="#d6daef"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#1b1b1f"/>
+  <path d="M24 46c-5.5 0-9-3.6-9-8s3.6-8 8.2-8c.9-6.3 6.3-11 12.8-11s11.9 4.7 12.8 11c3.9 0 7.2 3.6 7.2 8s-3.5 8-9 8H24z" fill="url(#dot-cloud)"/>
+  <circle cx="29" cy="36" r="2" fill="#33374a"/>
+  <circle cx="40" cy="36" r="2" fill="#33374a"/>
+</svg>
