@@ -309,8 +309,8 @@
         "en": "Meeting Notes"
       },
       "description": {
-        "zh": "开会时一键开始记录：本机录下系统声音和你的麦克风，自动转写原文，会后生成纪要并留档；历史可搜、可回放、可导出。",
-        "en": "Start recording on demand: capture system audio plus your microphone locally, transcribe, generate your own minutes, and keep every meeting archived with search, playback, and export."
+        "zh": "开会时一键开始记录：本机录下会议里的系统声音（默认不录麦克风），边录边出实时原文，停止后整段重转并生成纪要；会议软件、设备等会议信息一并留档，历史可搜、可回放、可导出。",
+        "en": "Start recording on demand: capture the meeting audio locally (system audio only by default), get a live draft while recording, then re-transcribe the whole take and generate your own minutes. The meeting app and devices are archived too; search, playback and export included."
       },
       "category": "tools",
       "keywords": [

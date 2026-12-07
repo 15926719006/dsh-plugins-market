@@ -326,7 +326,8 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
       status: meta.status,
       summary: meta.summary ?? '',
       transcriptSource: meta.transcriptSource === 'imported' ? 'imported' : 'auto',
-      speakerMode: meta.speakerMode === 'dual' ? 'dual' : 'system-only',
+      // 老档案没有这个字段：不知道就返回 null，别硬说成单人轨。
+      speakerMode: meta.speakerMode === 'dual' || meta.speakerMode === 'system-only' ? meta.speakerMode : null,
       app: meta.meeting?.app?.kind ?? null,
       retranscribed: meta.retranscribed === true,
       hasAudio: audio !== null,
