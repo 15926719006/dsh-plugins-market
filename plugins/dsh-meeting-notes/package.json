@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-meeting-notes",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "会议纪要：开会时一键开录，本机转写原文，生成自己的纪要并留档。",

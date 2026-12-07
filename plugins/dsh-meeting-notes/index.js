@@ -15,7 +15,7 @@ import { DEFAULT_ROOT, createStore, readJson, safeFilename, writeJson } from './
 import { createWhisper } from './src/host/whisper.js'
 import { createRecorder } from './src/host/recorder.js'
 import * as capture from './src/host/capture.js'
-import { generateMinutes } from './src/host/minutes.js'
+import { generateMinutes, minutesFailureMarkdown } from './src/host/minutes.js'
 
 /** Cordis 插件名。 */
 export const name = 'meeting-notes'
@@ -41,6 +41,8 @@ const DEFAULT_CONFIG = {
   vocabulary: '',
   minutesProvider: null,
   minutesModel: null,
+  // 单次模型调用超时（毫秒）：卡住不返回就别让档案一直停在「生成纪要」。
+  minutesTimeoutMs: 180000,
 }
 
 /** JSON 响应。 */
@@ -134,6 +136,10 @@ export function apply(ctx) {
       if (!(key in DEFAULT_CONFIG)) continue
       if (key === 'chunkSeconds') {
         if (Number.isFinite(value) && value >= 5 && value <= 300) next[key] = Math.round(value)
+        continue
+      }
+      if (key === 'minutesTimeoutMs') {
+        if (Number.isFinite(value) && value >= 10000 && value <= 1800000) next[key] = Math.round(value)
         continue
       }
       if (value === null || typeof value === 'string' || typeof value === 'boolean') next[key] = value
@@ -261,6 +267,9 @@ export function apply(ctx) {
     return json({ ok: true })
   })
 
+  /** 正在重新生成纪要的档案：连点两下不要各跑一次模型。 */
+  const regenerating = new Set()
+
   route('/regenerate', ['POST'], async (request) => {
     await ensureConfig()
     const body = await bodyOf(request)
@@ -268,6 +277,8 @@ export function apply(ctx) {
     if (id === '') return badRequest('id is required')
     const meta = await store.readMeta(id)
     if (meta === null) return badRequest('档案不存在', 'missing')
+    if (regenerating.has(id)) return json({ ok: true, already: true })
+    regenerating.add(id)
     void (async () => {
       try {
         await store.patchMeta(id, { status: 'generating', error: null })
@@ -276,8 +287,13 @@ export function apply(ctx) {
         await store.writeMinutes(id, result.markdown)
         await store.patchMeta(id, { status: 'ready', summary: result.summary, minutesModel: result.model, error: null })
       } catch (error) {
+        const message = String(error?.message ?? error)
         await store.logLine(`[host] regenerate failed: ${error?.stack ?? error}`)
-        await store.patchMeta(id, { status: 'failed', error: String(error?.message ?? error) })
+        // 失败也停在「已完成」：原文、录音都还在，写占位说明让用户能重试。
+        await store.writeMinutes(id, minutesFailureMarkdown(meta, message)).catch(() => {})
+        await store.patchMeta(id, { status: 'ready', summary: '纪要生成失败，原文仍可查看', error: `纪要生成失败：${message}` })
+      } finally {
+        regenerating.delete(id)
       }
     })()
     return json({ ok: true })

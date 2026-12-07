@@ -31,7 +31,7 @@ import {
 import { dropEchoEntries, scanLoud, segmentsFromLoud } from './segment.js'
 import { collectMeetingInfo, defaultTitleFor } from './meeting-info.js'
 import { flattenEntries, localMinute, recordIdOf } from './store.js'
-import { generateMinutes } from './minutes.js'
+import { generateMinutes, minutesFailureMarkdown } from './minutes.js'
 
 /** 实时草稿一块 20 秒：说话人的停顿基本落在块内，延迟也可以接受。 */
 export const BLOCK_SECONDS = 20
@@ -575,15 +575,28 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
         await store.writeMinutes(id, '# 没有识别到语音\n\n这场会没有识别到可用的语音内容（系统声音是静音）。\n')
         await store.patchMeta(id, { status: 'ready', summary: '没有识别到语音', error: 'no-speech' })
       } else {
-        const result = await generateMinutes({ ctx, meta, transcript, config })
-        await store.writeMinutes(id, result.markdown)
-        await store.patchMeta(id, {
-          status: 'ready',
-          title: meta.title === undefined || /^会议 \d/u.test(meta.title) ? result.title : meta.title,
-          summary: result.summary,
-          minutesModel: result.model,
-          error: null,
-        })
+        // 纪要失败不要把整场会标成「失败」：原文和录音都是好的，写一份占位说明，
+        // 让用户还能看原文，也能点「重新生成纪要」重试。
+        try {
+          const result = await generateMinutes({ ctx, meta, transcript, config })
+          await store.writeMinutes(id, result.markdown)
+          await store.patchMeta(id, {
+            status: 'ready',
+            title: meta.title === undefined || /^会议 \d/u.test(meta.title) ? result.title : meta.title,
+            summary: result.summary,
+            minutesModel: result.model,
+            error: null,
+          })
+        } catch (error) {
+          const message = String(error?.message ?? error)
+          logIt(`minutes failed ${id}: ${message}`)
+          await store.writeMinutes(id, minutesFailureMarkdown(meta, message))
+          await store.patchMeta(id, {
+            status: 'ready',
+            summary: '纪要生成失败，原文仍可查看',
+            error: `纪要生成失败：${message}`,
+          })
+        }
       }
       finalizing.set(id, { phase: 'archiving' })
       await archiveAudio(id)

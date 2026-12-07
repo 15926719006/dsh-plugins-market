@@ -84,15 +84,32 @@ export function buildMinutesPrompt({ meta, transcript, maxChars = MAX_TRANSCRIPT
   }
   const startedAt = meta?.startedAt === undefined ? '未知' : localMinute(new Date(meta.startedAt))
   const duration = formatClock(meta?.durationMs ?? 0)
-  const infoLines = meetingInfoLines(meta)
   const prompt = [
     `下面是会议「${meta?.title ?? '未命名会议'}」的逐字原文。`,
     '',
     `- 时间：${startedAt}`,
     `- 时长：${duration}`,
-    ...infoLines,
+    ...meetingInfoLines(meta),
     truncated ? '- 注意：原文过长，后面被截断了，没出现的内容不要猜。' : '',
+    ...minutesTemplate(meta, startedAt, duration),
     '',
+    '会议原文：',
+    '"""',
+    body,
+    '"""',
+  ]
+    .filter((line) => line !== '')
+    .join('\n')
+  return prompt
+}
+
+/**
+ * 纪要模板（整篇生成与「分段要点合并」共用，保证输出结构一致）。
+ * @returns {string[]} 模板各行
+ */
+export function minutesTemplate(meta, startedAt, duration) {
+  const infoLines = meetingInfoLines(meta)
+  return [
     '请按下面的结构输出 Markdown（严格用这些标题，不要加额外的开场白）：',
     '',
     '# <会议标题：10-20 字，概括这场会谈了什么，不要照抄我给的名字>',
@@ -119,15 +136,24 @@ export function buildMinutesPrompt({ meta, transcript, maxChars = MAX_TRANSCRIPT
     '',
     '## 关键原话',
     '<3-6 条最能代表这场会的原话，保留说话人和时间戳，格式：`[00:12] 对方：...`>',
-    '',
-    '会议原文：',
-    '"""',
-    body,
-    '"""',
   ]
-    .filter((line) => line !== '')
-    .join('\n')
-  return prompt
+}
+
+/**
+ * 纪要生成失败时写进 `minutes.md` 的占位内容：原文和录音都还在，别让整场会看起来报废。
+ * @param {object} meta
+ * @param {string} message 失败原因
+ * @returns {string} Markdown
+ */
+export function minutesFailureMarkdown(meta, message) {
+  return [
+    `# ${meta?.title ?? '未命名会议'}`,
+    '',
+    '> 纪要生成失败，原文和录音都还在（见「原文」「录音」标签），可以点右上角「重新生成纪要」再试一次。',
+    '',
+    `- 失败原因：${String(message ?? '').trim()}`,
+    '',
+  ].join('\n')
 }
 
 /**
@@ -167,11 +193,30 @@ export function textOfChunk(chunk) {
   return ''
 }
 
+/** 单次模型调用的默认超时：卡住不返回就别让档案一直「生成纪要」。 */
+export const DEFAULT_CALL_TIMEOUT_MS = 180_000
+/** 分段提炼时每段的原文长度。 */
+const CHUNK_CHARS = 12_000
+/** 分段提炼每次的输出预算（要点列表，不需要很长）。 */
+const CHUNK_MAX_TOKENS = 4096
+/** 整篇/合并的输出预算：要挡住「思考把预算吃光、正文为空」。 */
+const MINUTES_MAX_TOKENS = 16384
+
 /**
  * 调模型生成纪要。
- * @param {{ ctx: any, meta: object, transcript: object, config?: object, signal?: AbortSignal }} options
+ *
+ * 长会议一次吞不下时，模型会把输出预算全花在推理上、正文一个字都不给（表现就是
+ * 「模型没有返回内容」）。所以这里是一条降级链，任何一环成功就出稿：
+ *
+ *   1. 整篇原文（预算 16384）
+ *   2. 原文压到 3 万字（头尾保留、中间省略）
+ *   3. 分段提炼要点 → 再合并成最终纪要（map-reduce）
+ *
+ * 每次调用都有超时；仍然失败时抛出带「模型 / 原文长度 / 试过几次」的错误。
+ *
+ * @param {{ ctx: any, meta: object, transcript: object, config?: object, signal?: AbortSignal, timeoutMs?: number }} options
  */
-export async function generateMinutes({ ctx, meta, transcript, config = {}, signal }) {
+export async function generateMinutes({ ctx, meta, transcript, config = {}, signal, timeoutMs }) {
   const llm = ctx?.llm
   if (llm === undefined || llm === null) throw new Error('当前环境没有可用的模型服务（ctx.llm）')
   let provider = typeof config.minutesProvider === 'string' && config.minutesProvider !== '' ? config.minutesProvider : null
@@ -187,35 +232,137 @@ export async function generateMinutes({ ctx, meta, transcript, config = {}, sign
     provider = provider ?? selection.provider
     model = model ?? selection.model
   }
-  const system = buildMinutesSystem(meta, flattenEntries(transcript))
-  /** 跑一次模型，把正文 chunk 拼起来。 */
-  const callModel = async (prompt) => {
+
+  const entries = flattenEntries(transcript)
+  const singleTrack = singleTrackMeta(meta, entries)
+  const system = buildMinutesSystem(meta, entries)
+  const callTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : Number.isFinite(config.minutesTimeoutMs) && config.minutesTimeoutMs > 0 ? config.minutesTimeoutMs : DEFAULT_CALL_TIMEOUT_MS
+  const calls = []
+
+  /** 把一条条目渲染成一行（时间戳 + 可选说话人）。 */
+  const renderEntry = (entry) => {
+    const label = singleTrack ? '' : entry.speaker === 'me' ? '我' : entry.speaker === 'them' ? '对方' : ''
+    const prefix = entry.startMs === null || entry.startMs === undefined ? '' : `[${formatClock(entry.startMs)}] `
+    return `${prefix}${label === '' ? '' : `${label}：`}${entry.text}`
+  }
+
+  /**
+   * 跑一次模型，把正文 chunk 拼起来；超时或外部取消都会抛错。
+   * @param {string} prompt
+   * @param {number} maxTokens
+   * @returns {Promise<string>}
+   */
+  const callModel = async (prompt, maxTokens) => {
+    calls.push(prompt.length)
+    const controller = new AbortController()
+    const signalForCall = typeof AbortSignal.any === 'function' && signal !== undefined
+      ? AbortSignal.any([signal, controller.signal])
+      : signal ?? controller.signal
+    const timer = setTimeout(() => controller.abort(new Error(`模型调用超时（${Math.round(callTimeout / 1000)} 秒）`)), callTimeout)
+    timer.unref?.()
     const parts = []
-    const stream = llm.stream({
-      provider,
-      model,
-      system,
-      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-      // 预算要给「思考 + 正文」留够：长原文时模型会把 4k 预算全花在推理上，
-      // 正文一个字都没吐出来（表现就是「模型没有返回内容」）。
-      maxTokens: 16384,
-      temperature: 0.2,
-      signal,
-    })
-    for await (const chunk of stream) {
-      const text = textOfChunk(chunk)
-      if (text !== '') parts.push(text)
+    try {
+      const consume = (async () => {
+        const stream = llm.stream({
+          provider,
+          model,
+          system,
+          messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+          maxTokens,
+          temperature: 0.2,
+          signal: signalForCall,
+        })
+        for await (const chunk of stream) {
+          const text = textOfChunk(chunk)
+          if (text !== '') parts.push(text)
+        }
+        return parts.join('')
+      })()
+      return await Promise.race([
+        consume,
+        new Promise((_, reject) => {
+          const guard = setTimeout(() => reject(new Error(`模型调用超时（${Math.round(callTimeout / 1000)} 秒）`)), callTimeout)
+          guard.unref?.()
+          consume.finally(() => clearTimeout(guard))
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
     }
-    return parts.join('')
+  }
+
+  /** 分段提炼要点，再合并成最终纪要。 */
+  const mapReduce = async () => {
+    const lines = entries.map(renderEntry)
+    const chunks = []
+    let currentChunk = []
+    let size = 0
+    for (const line of lines) {
+      if (currentChunk.length > 0 && size + line.length > CHUNK_CHARS) {
+        chunks.push(currentChunk)
+        currentChunk = []
+        size = 0
+      }
+      currentChunk.push(line)
+      size += line.length
+    }
+    if (currentChunk.length > 0) chunks.push(currentChunk)
+    if (chunks.length === 0) return ''
+
+    const partials = []
+    for (const [index, chunk] of chunks.entries()) {
+      const prompt = [
+        `下面是一场会议逐字原文的第 ${index + 1}/${chunks.length} 段（按时间顺序）。`,
+        '',
+        '请只提取这一段里的：议题要点、结论/决定、待办（事项/负责人/期限）、风险与未决、值得记录的原话。',
+        '用简洁的中文要点列表输出，不要写开场白，不要编造，没提到的项就不写。',
+        '',
+        '原文：',
+        '"""',
+        chunk.join('\n'),
+        '"""',
+      ].join('\n')
+      const text = await callModel(prompt, CHUNK_MAX_TOKENS)
+      if (text.trim() !== '') partials.push(text.trim())
+    }
+    if (partials.length === 0) return ''
+
+    const startedAt = meta?.startedAt === undefined ? '未知' : localMinute(new Date(meta.startedAt))
+    const duration = formatClock(meta?.durationMs ?? 0)
+    const mergePrompt = [
+      `下面是会议「${meta?.title ?? '未命名会议'}」按时间顺序分成 ${partials.length} 段提炼出的要点。`,
+      '',
+      `- 时间：${startedAt}`,
+      `- 时长：${duration}`,
+      ...meetingInfoLines(meta),
+      ...minutesTemplate(meta, startedAt, duration),
+      '',
+      '分段要点：',
+      '"""',
+      partials.map((text, index) => `【第 ${index + 1} 段】\n${text}`).join('\n\n'),
+      '"""',
+    ]
+      .filter((line) => line !== '')
+      .join('\n')
+    return callModel(mergePrompt, MINUTES_MAX_TOKENS)
   }
 
   const prompt = buildMinutesPrompt({ meta, transcript })
-  let raw = await callModel(prompt)
-  // 一次没吐出正文：把原文压到 3 万字再试一次（长会议常见，压缩后能稳定出稿）。
-  if (raw.trim() === '') raw = await callModel(buildMinutesPrompt({ meta, transcript, maxChars: 30_000 }))
+  let raw = await callModel(prompt, MINUTES_MAX_TOKENS)
+  // 整篇没吐出正文：压到 3 万字再试。
   if (raw.trim() === '') {
-    throw new Error(`模型没有返回内容（原文 ${prompt.length} 字，压缩重试后仍为空；可在设置里换个纪要模型）`)
+    const compact = buildMinutesPrompt({ meta, transcript, maxChars: 30_000 })
+    if (compact !== prompt) raw = await callModel(compact, MINUTES_MAX_TOKENS)
+  }
+  // 还不行：分段提炼再合并，长会议走这条基本都能出稿。
+  if (raw.trim() === '') raw = await mapReduce()
+  if (raw.trim() === '') {
+    throw new Error(
+      `模型没有返回内容（${provider}/${model}；原文 ${prompt.length} 字，整篇、压缩、分段三步都没出稿；可在设置里换个纪要模型）`,
+    )
   }
   const parsed = parseMinutes(raw, meta?.title ?? '未命名会议')
-  return { ...parsed, provider, model }
+  return { ...parsed, provider, model, calls: calls.length }
 }

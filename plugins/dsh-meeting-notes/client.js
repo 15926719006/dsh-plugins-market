@@ -1969,13 +1969,18 @@ window.__ModuleLoader__.load({
         ? { display: 'none' }
         : tab === 'audio' ? styles.audioPanel : styles.audioBar
 
+      const minutesFailed = status === 'ready'
+        && typeof meta?.error === 'string'
+        && meta.error.startsWith('纪要生成失败')
       const notice = status === 'transcribing'
         ? '正在转写录音，完成后会自动生成纪要；页面每 2 秒自动刷新。'
         : status === 'generating'
           ? '正在生成纪要，页面每 2 秒自动刷新。'
-          : canRecover
-            ? `这场没有完成：${typeof meta?.error === 'string' && meta.error !== '' ? meta.error : '未知原因'}，可以点「补完档案」重试。`
-            : null
+          : minutesFailed
+            ? `${meta.error}。原文和录音都在，可以点右上角「重新生成纪要」再试一次。`
+            : canRecover
+              ? `这场没有完成：${typeof meta?.error === 'string' && meta.error !== '' ? meta.error : '未知原因'}，可以点「补完档案」重试。`
+              : null
 
       const tabs = [
         ['minutes', '纪要'],
