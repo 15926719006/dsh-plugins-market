@@ -1,0 +1,28 @@
+{
+  "name": "@local/dsh-advisor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A read-only reviewer model the main model can consult before it starts, when it is stuck, and when it thinks it is done.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "docs/*.png"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Advisor",
+    "description": "A read-only reviewer for the main model: before it starts, when it is stuck, before it changes direction, and when it believes the work is done, the whole conversation goes to a second model and comes back as a requirements check plus risks and how to verify them. The advisor cannot read files or run commands; it only returns text."
+  }
+}

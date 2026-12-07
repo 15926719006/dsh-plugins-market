@@ -1,0 +1,9 @@
+# Bundle patch: one Host row. The advisor has no browser half; its visible
+# surface is the tool call and the advice it returns, which DSH renders as an
+# ordinary tool result in the conversation.
+- insert:
+    - id: advisor
+      name: '@local/dsh-advisor'
+      config:
+        provider: opencode-go
+        model: deepseek-v4-pro
