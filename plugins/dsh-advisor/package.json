@@ -1,12 +1,14 @@
 {
   "name": "@local/dsh-advisor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "A read-only reviewer model the main model can consult before it starts, when it is stuck, and when it thinks it is done.",
   "license": "MIT",
   "exports": {
-    ".": "./index.js"
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
