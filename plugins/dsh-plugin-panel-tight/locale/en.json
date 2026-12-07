@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Compact Plugins Panel",
+    "description": "Turns the Plugins page into a three-column grid of one-line cards, so a long installed list fits on a single screen instead of a long scroll."
+  }
+}

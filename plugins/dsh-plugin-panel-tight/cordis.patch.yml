@@ -1,0 +1,6 @@
+# Bundle patch: the browser half of @local/dsh-plugin-panel-tight does all the
+# work (one scoped stylesheet for the plugin page), so the Host row is a no-op
+# that only keeps the package loadable as a bundle.
+- insert:
+    - id: plugin-panel-tight
+      name: '@local/dsh-plugin-panel-tight'
