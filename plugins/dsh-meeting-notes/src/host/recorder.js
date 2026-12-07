@@ -1,21 +1,22 @@
 /**
  * 录音编排（Host 侧状态机）
  *
- * 一次录制就是「采集器写 WAV → Host 每 20 秒切一块 → 左右声道分别本机转写 →
- * 追加原文 → 停止后归档并生成纪要」。这里不碰 HTTP，也不碰 UI。
+ * 一次录制就是「采集器写 WAV → 边录边按 20 秒出实时草稿 → 停止后用整段录音按静音切句重转
+ * 一遍（质量明显更好）→ 生成纪要 → 归档」。
  *
  * 关键点：
- * - DSH 必须开着；采集器是子进程，父进程被强杀时它自己会收尾退出。
- * - 采集器每 5 秒重写 WAV 头，Host 每次切块前再兜一次，所以录音随时可播放。
- * - 停止后归档在后台跑（转写 → 纪要 → m4a），不阻塞页面。
- * - DSH 崩溃留下的 `recording` 档案由 `recover()` 补完，音频不丢。
+ * - 默认只听系统声音（`recordMic=false`）：会议里对方的声音走系统输出，麦克风只会收进你自己
+ *   和外放串音；实测外放时麦克风里全是对方的回声，还会被当成「我」的发言。要录自己就把
+ *   `recordMic` 打开，此时会做文字级回声去重兜底。
+ * - 实时草稿只是开会时看一眼的东西，最终原文以停止后的整段重转为准；实时版会留底在
+ *   `transcript.live.json`。
+ * - 采集器每 5 秒重写 WAV 头，所以录音随时可播放；DSH 崩溃留下的档案由 `recover()` 补完。
  */
 import { execFile } from 'node:child_process'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BYTES_PER_SAMPLE,
-  FRAME_BYTES,
   SAMPLE_RATE,
   channelOf,
   fixHeader,
@@ -27,11 +28,19 @@ import {
   speechWindow,
   wrapMonoWav,
 } from './wav.js'
+import { dropEchoEntries, scanLoud, segmentsFromLoud } from './segment.js'
+import { collectMeetingInfo, defaultTitleFor } from './meeting-info.js'
 import { flattenEntries, localMinute, recordIdOf } from './store.js'
 import { generateMinutes } from './minutes.js'
 
-/** 一块 20 秒：说话人的停顿基本落在块内，延迟也可以接受。 */
+/** 实时草稿一块 20 秒：说话人的停顿基本落在块内，延迟也可以接受。 */
 export const BLOCK_SECONDS = 20
+/** 整段重转时扫描「有声块」的窗口长度（只算能量，不占内存）。 */
+const SCAN_WINDOW_SECONDS = 120
+/** 整段重转时每段话最多 25 秒，太长就强制断开，避免 whisper 只出开头几个字。 */
+const SEGMENT_MAX_MS = 25_000
+/** 拼上下文用的上一段尾巴长度。 */
+const CONTEXT_CHARS = 100
 
 function execFileAsync(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -76,6 +85,8 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
   const finalizing = new Map()
   /** 按块缓存的帧数。 */
   const blockFrames = () => Math.round((config.chunkSeconds ?? BLOCK_SECONDS) * SAMPLE_RATE)
+  /** 是否同录麦克风。默认不录：外放时麦克风里全是对方的回声。 */
+  const micOn = () => config.recordMic === true
 
   const logIt = (message) => {
     try {
@@ -96,6 +107,13 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
     })
   }
 
+  /** 转写时给模型的初始提示：术语词表 + 上一段结尾（让上下文接得上）。 */
+  const buildPrompt = (context = '') => {
+    const vocabulary = typeof config.vocabulary === 'string' ? config.vocabulary.trim() : ''
+    const tail = String(context ?? '').replace(/\s+/gu, ' ').trim().slice(-CONTEXT_CHARS)
+    return [vocabulary, tail].filter((part) => part !== '').join(' ')
+  }
+
   function publicRecording() {
     if (current === null) return null
     return {
@@ -107,12 +125,15 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
       blocks: current.blockIndex,
       micPeak: current.micPeak,
       systemPeak: current.systemPeak,
+      app: current.meeting?.app?.kind ?? null,
+      micEnabled: micOn(),
     }
   }
 
   function liveEntries() {
     if (current === null) return []
-    return current.entries.slice(-80)
+    // 不再只给 10 条：一整场的草稿都留着，前端自己滚。
+    return current.entries.slice(-400)
   }
 
   async function state() {
@@ -127,6 +148,9 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
         chunkSeconds: config.chunkSeconds ?? BLOCK_SECONDS,
         language: config.language ?? 'zh',
         keepWav: config.keepWav === true,
+        recordMic: micOn(),
+        retranscribe: config.retranscribe !== false,
+        vocabulary: typeof config.vocabulary === 'string' ? config.vocabulary : '',
         whisperModel: whisper.modelName(),
         minutesProvider: config.minutesProvider ?? null,
         minutesModel: config.minutesModel ?? null,
@@ -134,43 +158,80 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
     }
   }
 
-  /** 把 [fromFrame, toFrame) 这一块转写成结构化条目。 */
-  async function transcribeRange(wavPath, fromFrame, toFrame, index) {
+  /**
+   * 转写一段单声道 PCM，返回相对这段开头的条目。
+   * @returns {Promise<Array<{ startMs: number, text: string }>>}
+   */
+  async function transcribePcm({ mono, prompt, workDir, tag }) {
+    if (mono.length === 0) return []
+    const filePath = join(workDir, `seg-${tag}.wav`)
+    await writeFile(filePath, wrapMonoWav(mono))
+    try {
+      const result = await whisper.transcribe(filePath, {
+        language: config.language ?? 'zh',
+        prompt: buildPrompt(prompt),
+      })
+      return result.entries
+    } finally {
+      await rm(filePath, { force: true })
+    }
+  }
+
+  /** 收一块 20 秒：两/一条声道各自转写，返回相对块开头的条目。 */
+  async function transcribeRange(wavPath, fromFrame, toFrame, index, context = '') {
     const pcm = await readFrames(wavPath, fromFrame, toFrame)
     if (pcm.length === 0) return { index, startMs: framesToMs(fromFrame), endMs: framesToMs(toFrame), entries: [] }
     const workDir = join(store.root, 'tmp')
     await mkdir(workDir, { recursive: true })
     // 名字带随机后缀：pump 与 finalize 可能同时切同一块，不能互相删临时文件。
     const tag = `${index}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-    const micPath = join(workDir, `block-${tag}-me.wav`)
-    const systemPath = join(workDir, `block-${tag}-them.wav`)
-    const micPcm = channelOf(pcm, 0)
-    const systemPcm = channelOf(pcm, 1)
-    const options = { language: config.language ?? 'zh', prompt: config.vocabulary ?? '' }
     const entries = []
-    /** 掐掉块首尾静音后转写，再把偏移加回去：时间轴更准，也少掉静音幻觉。 */
-    const transcribeChannel = async (mono, speaker, filePath) => {
+
+    /** 掐掉首尾静音后转写，再把偏移加回去：时间轴更准，也少掉静音幻觉。 */
+    const transcribeChannel = async (channel, speaker, suffix) => {
+      const mono = channelOf(pcm, channel)
       const window = speechWindow(mono)
-      if (window === null) return
+      if (window === null) return ''
       const trimmed = mono.subarray(window.startFrame * BYTES_PER_SAMPLE, window.endFrame * BYTES_PER_SAMPLE)
-      if (peakOf(trimmed) < SILENCE_PEAK) return
-      await import('node:fs/promises').then((fs) => fs.writeFile(filePath, wrapMonoWav(trimmed)))
-      const result = await whisper.transcribe(filePath, options)
+      if (peakOf(trimmed) < SILENCE_PEAK) return ''
+      const list = await transcribePcm({
+        mono: trimmed,
+        prompt: context,
+        workDir,
+        tag: `${tag}-${suffix}`,
+      })
       const offset = framesToMs(window.startFrame)
-      for (const entry of result.entries) entries.push({ speaker, startMs: offset + entry.startMs, text: entry.text })
+      let longest = ''
+      for (const entry of list) {
+        entries.push({ speaker, startMs: offset + entry.startMs, text: entry.text })
+        if (entry.text.length > longest.length) longest = entry.text
+      }
+      return longest
     }
-    try {
-      await transcribeChannel(micPcm, 'me', micPath)
-      await transcribeChannel(systemPcm, 'them', systemPath)
-    } finally {
-      await rm(micPath, { force: true })
-      await rm(systemPath, { force: true })
+
+    let contextTail = ''
+    contextTail = await transcribeChannel(1, 'them', 'them')
+    if (micOn()) {
+      const meTail = await transcribeChannel(0, 'me', 'me')
+      if (meTail !== '') contextTail = meTail
     }
     entries.sort((a, b) => a.startMs - b.startMs)
-    return { index, startMs: framesToMs(fromFrame), endMs: framesToMs(toFrame), entries }
+    // 双轨模式下把「和对方重复」的麦克风条目丢掉（外放串音兜底）。
+    const filtered = micOn() ? dropEchoEntries(entries) : { entries, dropped: 0 }
+    if (filtered.dropped > 0) {
+      logIt(`echo filtered in block ${index}: ${filtered.dropped}`)
+      if (current !== null) current.echoDropped += filtered.dropped
+    }
+    return {
+      index,
+      startMs: framesToMs(fromFrame),
+      endMs: framesToMs(toFrame),
+      entries: filtered.entries,
+      contextTail,
+    }
   }
 
-  /** 录音中：把已经写满的块追上去。 */
+  /** 录音中：把已经写满的块追上去（实时草稿，只求快）。 */
   async function pump() {
     const session = current
     if (session === null || session.busy || session.phase !== 'recording') return
@@ -185,11 +246,12 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
       // 一次最多追三块，别让一轮 tick 拖太久。
       for (let i = 0; i < 3 && session.blockIndex < available; i += 1) {
         const index = session.blockIndex
-        const block = await transcribeRange(wavPath, index * per, (index + 1) * per, index)
+        const block = await transcribeRange(wavPath, index * per, (index + 1) * per, index, session.contextTail)
         // 转写期间用户可能已经点了停止：停止后的补块交给 finalize，这里不再写。
         if (current !== session) return
         await store.appendBlock(session.id, block)
         session.blockIndex = index + 1
+        session.contextTail = block.contextTail ?? session.contextTail
         for (const entry of block.entries) {
           session.entries.push({ speaker: entry.speaker, startMs: block.startMs + entry.startMs, text: entry.text })
         }
@@ -219,10 +281,11 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
     }
     const id = recordIdOf()
     const startedAt = new Date()
-    const finalTitle = typeof title === 'string' && title.trim() !== '' ? title.trim() : `会议 ${localMinute(startedAt)}`
+    const givenTitle = typeof title === 'string' ? title.trim() : ''
+    const provisionalTitle = givenTitle !== '' ? givenTitle : `会议 ${localMinute(startedAt)}`
     current = {
       id,
-      title: finalTitle,
+      title: provisionalTitle,
       startedAt: startedAt.toISOString(),
       phase: 'preparing',
       entries: [],
@@ -234,19 +297,33 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
       systemPeak: 0,
       helper: null,
       timer: null,
+      info: null,
+      meeting: null,
+      echoDropped: 0,
+      contextTail: '',
     }
     let helper = null
     try {
       const binPath = await ensureHelper()
       const view = await store.ensureRecordDirs(id)
-      await store.createRecord({ id, title: finalTitle, startedAt, whisperModel: whisper.modelName(), language: config.language ?? 'zh' })
+      await store.createRecord({
+        id,
+        title: provisionalTitle,
+        startedAt,
+        whisperModel: whisper.modelName(),
+        language: config.language ?? 'zh',
+        speakerMode: micOn() ? 'dual' : 'system-only',
+      })
       const started = await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('采集器启动超时')), 8000)
         helper = capture.startCapture({
           binPath,
           outPath: view.wav,
+          noMic: !micOn(),
           onEvent: (event) => {
-            if (event?.event === 'started') {
+            if (event?.event === 'info') {
+              if (current !== null) current.info = event
+            } else if (event?.event === 'started') {
               clearTimeout(timeout)
               resolve(event)
             } else if (event?.event === 'level') {
@@ -271,6 +348,24 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
       logIt(`capture started: ${JSON.stringify(started)}`)
       current.helper = helper
       current.phase = 'recording'
+
+      // 会议信息：谁在放声音、什么设备、前台开着什么。失败不影响录音。
+      const meeting = await collectMeetingInfo({
+        info: current.info,
+        startedAt,
+        speakerMode: micOn() ? 'dual' : 'system-only',
+      })
+      current.meeting = meeting
+      const autoTitle = givenTitle === '' && meeting.app !== null
+        ? defaultTitleFor(meeting, startedAt)
+        : null
+      if (autoTitle !== null) current.title = autoTitle
+      await store.patchMeta(id, {
+        meeting,
+        speakerMode: micOn() ? 'dual' : 'system-only',
+        ...(autoTitle === null ? {} : { title: autoTitle }),
+      })
+
       current.timer = setInterval(() => {
         pump().catch((error) => logIt(`pump: ${error?.message ?? error}`))
       }, 2000)
@@ -307,7 +402,13 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
       durationMs: framesToMs(totalFrames),
       endedAt: new Date().toISOString(),
     })
-    const task = finalize({ id: session.id, totalFrames, blockIndex: session.blockIndex }).catch((error) => {
+    const task = finalize({
+      id: session.id,
+      totalFrames,
+      blockIndex: session.blockIndex,
+      contextTail: session.contextTail,
+      echoDropped: session.echoDropped,
+    }).catch((error) => {
       logIt(`finalize failed: ${error?.message ?? error}`)
     })
     void task
@@ -329,26 +430,139 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
     return { ok: true }
   }
 
-  /** 把剩下的块转写掉、生成纪要、归档。 */
-  async function finalize({ id, totalFrames, blockIndex }) {
+  /**
+   * 整段重转：按静音切句重转整条录音，替换实时草稿（实时版留底）。
+   *
+   * 比实时草稿准的原因：句子是完整的（不在 20 秒墙上被劈开）、带着上一段的上下文、
+   * 每段都掐掉静音（whisper 在静音段容易编句子）。
+   *
+   * @param {{ id: string, wavPath: string, totalFrames: number }} options
+   * @returns {Promise<{ entries: number, blocks: number, echoDropped: number }>}
+   */
+  async function retranscribe({ id, wavPath, totalFrames }) {
+    const workDir = join(store.root, 'tmp')
+    await mkdir(workDir, { recursive: true })
+    const windowFrames = SAMPLE_RATE * SCAN_WINDOW_SECONDS
+    const tag = `${id}-${Date.now().toString(36)}`
+
+    /** 一条声道整段的条目（绝对时间）。 */
+    const transcribeChannel = async (channel, speaker) => {
+      const loud = []
+      for (let from = 0; from < totalFrames; from += windowFrames) {
+        const to = Math.min(totalFrames, from + windowFrames)
+        const pcm = channelOf(await readFrames(wavPath, from, to), channel)
+        loud.push(...scanLoud(pcm).loud)
+      }
+      const segments = segmentsFromLoud(loud, { totalFrames, maxSegmentMs: SEGMENT_MAX_MS })
+      const out = []
+      let context = ''
+      for (const [index, segment] of segments.entries()) {
+        const pcm = channelOf(await readFrames(wavPath, segment.startFrame, segment.endFrame), channel)
+        if (pcm.length === 0) continue
+        const list = await transcribePcm({
+          mono: pcm,
+          prompt: context,
+          workDir,
+          tag: `${tag}-${speaker}-${index}`,
+        })
+        const offset = framesToMs(segment.startFrame)
+        for (const entry of list) out.push({ speaker, startMs: offset + entry.startMs, text: entry.text })
+        const last = list[list.length - 1]
+        if (last !== undefined) context = last.text
+      }
+      return { entries: out, segments: segments.length }
+    }
+
+    const system = await transcribeChannel(1, 'them')
+    const mic = micOn() ? await transcribeChannel(0, 'me') : { entries: [], segments: 0 }
+    let entries = [...system.entries, ...mic.entries].sort((a, b) => a.startMs - b.startMs)
+    let echoDropped = 0
+    if (micOn() && mic.entries.length > 0) {
+      const filtered = dropEchoEntries(entries)
+      entries = filtered.entries
+      echoDropped = filtered.dropped
+    }
+
+    // 实时草稿留底，正式原文换成重转结果；已经是重转结果就不再覆盖留底。
+    const meta = await store.readMeta(id)
+    const live = await store.readTranscript(id)
+    if (meta?.retranscribed !== true && Array.isArray(live.blocks) && live.blocks.length > 0) {
+      await store.archiveLiveTranscript(id, live)
+    }
+    const blocks = groupBlocks(entries)
+    await store.saveTranscript(id, { source: 'auto', blocks })
+    return { entries: entries.length, blocks: blocks.length, echoDropped, segments: system.segments + mic.segments }
+  }
+
+  /** 按时间把条目分块：一块最多 30 秒，间隔超过 4 秒就断开（只影响展示）。 */
+  function groupBlocks(entries) {
+    const blocks = []
+    let currentBlock = null
+    for (const entry of entries) {
+      const startMs = Number.isFinite(entry.startMs) ? entry.startMs : 0
+      if (currentBlock === null
+        || startMs - currentBlock.startMs > 30_000
+        || startMs - (currentBlock.endMs ?? currentBlock.startMs) > 4_000) {
+        currentBlock = { index: blocks.length, startMs, endMs: startMs, entries: [] }
+        blocks.push(currentBlock)
+      }
+      currentBlock.entries.push({ speaker: entry.speaker, startMs: Math.max(0, startMs - currentBlock.startMs), text: entry.text })
+      currentBlock.endMs = Math.max(currentBlock.endMs, startMs)
+    }
+    for (const block of blocks) {
+      const last = block.entries[block.entries.length - 1]
+      block.endMs = Math.max(block.endMs, block.startMs + (last?.startMs ?? 0) + 1000)
+    }
+    return blocks
+  }
+
+  /** 把剩下的块转写掉（重转关掉或失败时的兜底）、生成纪要、归档。 */
+  async function finalize({ id, totalFrames, blockIndex, contextTail = '', echoDropped = 0 }) {
     finalizing.set(id, { phase: 'transcribing' })
     const wavPath = store.paths(id).wav
     try {
       if (await exists(wavPath)) {
         const fixed = await fixHeader(wavPath)
         const frames = fixed?.frames ?? totalFrames
-        const per = blockFrames()
-        const available = Math.floor(frames / per)
-        for (let index = blockIndex; index < available; index += 1) {
-          const block = await transcribeRange(wavPath, index * per, (index + 1) * per, index)
-          await store.appendBlock(id, block)
-        }
-        // 尾巴不足一块但够 1 秒，也转掉，别把最后一句丢了。
-        const tailStart = available * per
-        const tailFrames = frames - tailStart
-        if (tailFrames > SAMPLE_RATE) {
-          const block = await transcribeRange(wavPath, tailStart, frames, available)
-          await store.appendBlock(id, block)
+        const metaBefore = await store.readMeta(id)
+        const imported = metaBefore?.transcriptSource === 'imported'
+        if (!imported) {
+          let retranscribed = false
+          if (config.retranscribe !== false && frames > SAMPLE_RATE) {
+            try {
+              const result = await retranscribe({ id, wavPath, totalFrames: frames })
+              retranscribed = true
+              echoDropped += result.echoDropped
+              logIt(`retranscribed ${id}: ${result.entries} entries / ${result.blocks} blocks / ${result.segments} segments`)
+            } catch (error) {
+              logIt(`retranscribe failed, fallback to live blocks: ${error?.message ?? error}`)
+            }
+          }
+          if (!retranscribed) {
+            // 兜底：把实时流程没赶上的块补完。
+            const per = blockFrames()
+            const available = Math.floor(frames / per)
+            let context = contextTail
+            for (let index = blockIndex; index < available; index += 1) {
+              const block = await transcribeRange(wavPath, index * per, (index + 1) * per, index, context)
+              await store.appendBlock(id, block)
+              context = block.contextTail ?? context
+            }
+            // 尾巴不足一块但够 1 秒，也转掉，别把最后一句丢了。
+            const tailStart = available * per
+            const tailFrames = frames - tailStart
+            if (tailFrames > SAMPLE_RATE) {
+              const block = await transcribeRange(wavPath, tailStart, frames, available, context)
+              await store.appendBlock(id, block)
+            }
+          }
+          const patch = {
+            transcriptSource: 'auto',
+            retranscribed,
+            speakerMode: micOn() ? 'dual' : 'system-only',
+          }
+          if (micOn() && echoDropped > 0) patch.echoDropped = echoDropped
+          await store.patchMeta(id, patch)
         }
         await store.patchMeta(id, { durationMs: framesToMs(frames), endedAt: new Date().toISOString() })
       }
@@ -358,7 +572,7 @@ export function createRecorder({ ctx, config, store, whisper, capture, log }) {
       const transcript = await store.readTranscript(id)
       const hasText = flattenEntries(transcript).length > 0
       if (!hasText) {
-        await store.writeMinutes(id, '# 没有识别到语音\n\n这场会没有识别到可用的语音内容（麦克风和系统声音都是静音）。\n')
+        await store.writeMinutes(id, '# 没有识别到语音\n\n这场会没有识别到可用的语音内容（系统声音是静音）。\n')
         await store.patchMeta(id, { status: 'ready', summary: '没有识别到语音', error: 'no-speech' })
       } else {
         const result = await generateMinutes({ ctx, meta, transcript, config })

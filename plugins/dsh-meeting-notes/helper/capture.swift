@@ -18,6 +18,7 @@
 // 孤儿守卫：每 2 秒看一次父进程，变成 1（DSH 被强杀）就自己收尾退出，不留孤儿进程。
 
 import AVFoundation
+import AppKit
 import CoreAudio
 import CoreMedia
 import Foundation
@@ -442,6 +443,126 @@ final class Mixer {
     }
 }
 
+// MARK: - 系统信息（设备名 + 正在放声音的 App）
+
+/// 读一个 AudioObject 的字符串属性（设备名、bundle id）。读不到返回 nil。
+func audioStringProperty(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: selector,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var value: CFString = "" as CFString
+    var size = UInt32(MemoryLayout<CFString>.size)
+    let status = withUnsafeMutablePointer(to: &value) { pointer -> OSStatus in
+        AudioObjectGetPropertyData(object, &address, 0, nil, &size, pointer)
+    }
+    guard status == noErr else { return nil }
+    let text = value as String
+    return text.isEmpty ? nil : text
+}
+
+/// 读一个 AudioObject 的 UInt32 属性（PID、是否在放声音）。
+func audioUInt32Property(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: selector,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var value: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    let status = withUnsafeMutablePointer(to: &value) { pointer -> OSStatus in
+        AudioObjectGetPropertyData(object, &address, 0, nil, &size, pointer)
+    }
+    guard status == noErr else { return nil }
+    return value
+}
+
+/// 默认输入 / 输出设备的显示名（「MacBook Pro麦克风」这种）。
+func defaultDeviceName(_ selector: AudioObjectPropertySelector) -> String? {
+    var device = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    var address = AudioObjectPropertyAddress(
+        mSelector: selector,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+    guard status == noErr, device != 0 else { return nil }
+    return audioStringProperty(device, kAudioObjectPropertyName)
+}
+
+/// 命令行工具的进程名（`afplay` 这种没有 bundle、也拿不到 NSRunningApplication 的）。
+@_silgen_name("proc_name")
+private func procName(_ pid: pid_t, _ buffer: UnsafeMutableRawPointer, _ size: UInt32) -> Int32
+
+/// 进程的可执行名；拿不到返回空串。
+func executableName(_ pid: pid_t) -> String {
+    guard pid > 0 else { return "" }
+    var buffer = [CChar](repeating: 0, count: 256)
+    let length = buffer.withUnsafeMutableBytes { raw -> Int32 in
+        guard let base = raw.baseAddress else { return 0 }
+        return procName(pid, base, UInt32(raw.count))
+    }
+    guard length > 0 else { return "" }
+    return String(cString: buffer)
+}
+
+/// 正在往输出设备放声音的进程：这是「会议软件到底是哪个」最可靠的来源
+/// （macOS 14.4 起 HAL 才把客户端进程列出来）。拿不到就返回空数组。
+func playingAudioApps() -> [[String: Any]] {
+    guard #available(macOS 14.4, *) else { return [] }
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr,
+          size > 0
+    else { return [] }
+    let count = Int(size) / MemoryLayout<AudioObjectID>.size
+    guard count > 0 else { return [] }
+    var objects = [AudioObjectID](repeating: 0, count: count)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &objects) == noErr else {
+        return []
+    }
+
+    var apps: [[String: Any]] = []
+    for object in objects {
+        // 只要「正在往输出跑」的进程；静音的进程不算。
+        guard let running = audioUInt32Property(object, kAudioProcessPropertyIsRunningOutput), running != 0 else { continue }
+        let pid = pid_t(audioUInt32Property(object, kAudioProcessPropertyPID) ?? 0)
+        let bundleId = audioStringProperty(object, kAudioProcessPropertyBundleID) ?? ""
+        let appName = pid > 0 ? (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "") : ""
+        // 依次降级：App 名 → bundle id → 可执行名（afplay 这类只有第三个拿得到）。
+        let name = !appName.isEmpty ? appName : (!bundleId.isEmpty ? bundleId : executableName(pid))
+        if name.isEmpty { continue }
+        apps.append([
+            "name": name,
+            "bundleId": bundleId,
+            "pid": Int(pid),
+        ])
+    }
+    return apps
+}
+
+/// 发一条 info 事件：这次录了哪几路、用的什么设备、谁在放声音、系统版本。
+/// Host 侧把它写进档案的「会议信息」，事后能回答「这场会是哪个软件开的、用什么设备录的」。
+func emitSystemInfo(micEnabled: Bool, systemEnabled: Bool) {
+    let version = ProcessInfo.processInfo.operatingSystemVersion
+    emit([
+        "event": "info",
+        "micEnabled": micEnabled,
+        "systemEnabled": systemEnabled,
+        "inputDevice": defaultDeviceName(kAudioHardwarePropertyDefaultInputDevice) ?? "",
+        "outputDevice": defaultDeviceName(kAudioHardwarePropertyDefaultOutputDevice) ?? "",
+        "playingApps": playingAudioApps(),
+        "osVersion": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
+        "hostname": ProcessInfo.processInfo.hostName,
+    ])
+}
+
 // MARK: - 命令行参数
 
 /// `capture` 的命令行参数。
@@ -556,6 +677,7 @@ final class Capture: @unchecked Sendable {
                 exit(2)
             }
         }
+        emitSystemInfo(micEnabled: !options.noMic, systemEnabled: !options.noSystem)
         emit(["event": "started", "sampleRate": outputSampleRate, "channels": outputChannels])
 
         if options.noMic {

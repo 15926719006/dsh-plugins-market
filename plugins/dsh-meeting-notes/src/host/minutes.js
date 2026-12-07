@@ -16,28 +16,81 @@ export const MINUTES_SYSTEM = [
   '不要写客套话，不要复述全文，不要输出与模板无关的内容。',
 ].join('\n')
 
-/** 组装提示词。 */
-export function buildMinutesPrompt({ meta, transcript }) {
+/** 原文里有没有「我」的发言：老档案没有 speakerMode，用内容判断。 */
+function singleTrackMeta(meta, entries) {
+  if (meta?.speakerMode === 'system-only') return true
+  if (meta?.speakerMode === 'dual') return false
+  if (!Array.isArray(entries) || entries.length === 0) return false
+  return !entries.some((entry) => entry.speaker === 'me')
+}
+
+/** 只听系统声音时换一套说话人说明：原文里没有「我」，别让模型编出用户自己说了什么。 */
+export function buildMinutesSystem(meta, entries = null) {
+  if (!singleTrackMeta(meta, entries)) return MINUTES_SYSTEM
+  return [
+    '你是一名严谨的中文会议记录员。你只依据用户给出的会议原文写纪要，不编造任何事实。',
+    '这场会用户只录了系统声音：原文里全部是会议中其他人的发言，没有用户本人的发言。',
+    '不要写「我」说了什么，也不要编造用户的表态；需要归属时统一写「会上」。',
+    '不要写客套话，不要复述全文，不要输出与模板无关的内容。',
+  ].join('\n')
+}
+
+/** 会议信息那几行（有就写，没有就不写）。 */
+function meetingInfoLines(meta) {
+  const meeting = meta?.meeting ?? null
+  if (meeting === null || typeof meeting !== 'object') return []
+  const lines = []
+  const app = meeting.app ?? null
+  if (app !== null && typeof app.name === 'string' && app.name !== '') {
+    lines.push(`- 会议软件：${app.viaBrowser === true ? `${app.name}（网页会议）` : app.name}`)
+  }
+  if (typeof meeting.outputDevice === 'string' && meeting.outputDevice !== '') {
+    lines.push(`- 输出设备：${meeting.outputDevice}`)
+  }
+  return lines
+}
+
+/**
+ * 原文太长时保留头尾、掐掉中间，并在缺口处留一行说明。
+ * 一次吞不下整篇时（模型会把输出预算全花在推理上，正文一个字都不给），
+ * 用压缩过的原文再试一次，比直接失败有用。
+ */
+export function compactBody(body, budget) {
+  if (body.length <= budget) return { body, omitted: 0 }
+  const half = Math.floor(budget / 2)
+  const head = body.slice(0, half)
+  const tail = body.slice(body.length - (budget - half))
+  const omitted = body.length - head.length - tail.length
+  return { body: `${head}\n…（原文中间省略 ${omitted} 字）…\n${tail}`, omitted }
+}
+
+/** 组装提示词。`maxChars` 可把原文压得更短（长会议重试时用）。 */
+export function buildMinutesPrompt({ meta, transcript, maxChars = MAX_TRANSCRIPT_CHARS }) {
   const entries = flattenEntries(transcript)
+  const singleTrack = singleTrackMeta(meta, entries)
   const lines = []
   for (const entry of entries) {
-    const label = entry.speaker === 'me' ? '我' : entry.speaker === 'them' ? '对方' : ''
+    // 单人轨时原文里没有「我」，不贴标签，免得模型以为用户在说话。
+    const label = singleTrack ? '' : entry.speaker === 'me' ? '我' : entry.speaker === 'them' ? '对方' : ''
     const prefix = entry.startMs === null || entry.startMs === undefined ? '' : `[${formatClock(entry.startMs)}] `
     lines.push(`${prefix}${label === '' ? '' : `${label}：`}${entry.text}`)
   }
   let body = lines.join('\n')
   let truncated = false
-  if (body.length > MAX_TRANSCRIPT_CHARS) {
-    body = body.slice(0, MAX_TRANSCRIPT_CHARS)
+  if (body.length > maxChars) {
+    const compacted = compactBody(body, maxChars)
+    body = compacted.body
     truncated = true
   }
   const startedAt = meta?.startedAt === undefined ? '未知' : localMinute(new Date(meta.startedAt))
   const duration = formatClock(meta?.durationMs ?? 0)
+  const infoLines = meetingInfoLines(meta)
   const prompt = [
     `下面是会议「${meta?.title ?? '未命名会议'}」的逐字原文。`,
     '',
     `- 时间：${startedAt}`,
     `- 时长：${duration}`,
+    ...infoLines,
     truncated ? '- 注意：原文过长，后面被截断了，没出现的内容不要猜。' : '',
     '',
     '请按下面的结构输出 Markdown（严格用这些标题，不要加额外的开场白）：',
@@ -48,6 +101,7 @@ export function buildMinutesPrompt({ meta, transcript }) {
     '## 会议信息',
     '- 时间：' + startedAt,
     '- 时长：' + duration,
+    ...infoLines,
     '',
     '## 议题与讨论要点',
     '<按议题分小节写要点；有分歧、有取舍、有数字的地方要写清楚；每个小节 3-6 句>',
@@ -133,23 +187,35 @@ export async function generateMinutes({ ctx, meta, transcript, config = {}, sign
     provider = provider ?? selection.provider
     model = model ?? selection.model
   }
-  const prompt = buildMinutesPrompt({ meta, transcript })
-  const parts = []
-  const stream = llm.stream({
-    provider,
-    model,
-    system: MINUTES_SYSTEM,
-    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-    maxTokens: 4096,
-    temperature: 0.2,
-    signal,
-  })
-  for await (const chunk of stream) {
-    const text = textOfChunk(chunk)
-    if (text !== '') parts.push(text)
+  const system = buildMinutesSystem(meta, flattenEntries(transcript))
+  /** 跑一次模型，把正文 chunk 拼起来。 */
+  const callModel = async (prompt) => {
+    const parts = []
+    const stream = llm.stream({
+      provider,
+      model,
+      system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      // 预算要给「思考 + 正文」留够：长原文时模型会把 4k 预算全花在推理上，
+      // 正文一个字都没吐出来（表现就是「模型没有返回内容」）。
+      maxTokens: 16384,
+      temperature: 0.2,
+      signal,
+    })
+    for await (const chunk of stream) {
+      const text = textOfChunk(chunk)
+      if (text !== '') parts.push(text)
+    }
+    return parts.join('')
   }
-  const raw = parts.join('')
-  if (raw.trim() === '') throw new Error('模型没有返回内容')
+
+  const prompt = buildMinutesPrompt({ meta, transcript })
+  let raw = await callModel(prompt)
+  // 一次没吐出正文：把原文压到 3 万字再试一次（长会议常见，压缩后能稳定出稿）。
+  if (raw.trim() === '') raw = await callModel(buildMinutesPrompt({ meta, transcript, maxChars: 30_000 }))
+  if (raw.trim() === '') {
+    throw new Error(`模型没有返回内容（原文 ${prompt.length} 字，压缩重试后仍为空；可在设置里换个纪要模型）`)
+  }
   const parsed = parseMinutes(raw, meta?.title ?? '未命名会议')
   return { ...parsed, provider, model }
 }

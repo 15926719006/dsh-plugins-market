@@ -116,3 +116,44 @@ test('档案库完整读写一轮', async () => {
   await store.removeRecord(id)
   assert.equal((await store.listRecords()).length, 0)
 })
+
+test('单人轨原文不贴「我/对方」标签，会议信息写进 Markdown 头', () => {
+  const meta = {
+    title: 'Teams 会议',
+    startedAt: '2026-12-07T07:56:59.000Z',
+    durationMs: 1_055_000,
+    speakerMode: 'system-only',
+    meeting: {
+      app: { kind: 'Microsoft Teams', name: 'Microsoft Teams', viaBrowser: false },
+      outputDevice: 'MacBook Pro扬声器',
+      inputDevice: 'MacBook Pro麦克风',
+      osVersion: '15.5',
+      speakerMode: 'system-only',
+    },
+  }
+  const markdown = renderTranscriptMd(meta, sampleTranscript)
+  assert.doesNotMatch(markdown, /我：/u)
+  assert.doesNotMatch(markdown, /对方：/u)
+  assert.match(markdown, /会议软件：Microsoft Teams/u)
+  assert.match(markdown, /录音路线：只听系统声音（对方）/u)
+  // 双轨仍然带标签
+  const dual = renderTranscriptMd({ ...meta, speakerMode: 'dual' }, sampleTranscript)
+  assert.match(dual, /对方：今天先过一下上周的进度。/u)
+  assert.match(dual, /我：我这边先说一下收银台那条线。/u)
+})
+
+test('整段重转前实时草稿留底', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'meeting-store-live-'))
+  const store = createStore({ root })
+  const id = '20261207-155659'
+  await store.createRecord({ id, title: '周会', startedAt: new Date(), speakerMode: 'system-only' })
+  await store.appendBlock(id, sampleTranscript.blocks[0])
+  assert.equal((await store.readMeta(id)).speakerMode, 'system-only')
+  await store.archiveLiveTranscript(id, await store.readTranscript(id))
+  await store.saveTranscript(id, { source: 'auto', blocks: [sampleTranscript.blocks[1]] })
+  assert.equal((await store.readTranscript(id)).blocks.length, 1)
+  const live = JSON.parse(await (await import('node:fs/promises')).readFile(join(root, 'records', id, 'transcript.live.json'), 'utf8'))
+  assert.equal(live.blocks.length, 1)
+  const renumbered = await store.listRecords()
+  assert.equal(renumbered[0].speakerMode, 'system-only')
+})

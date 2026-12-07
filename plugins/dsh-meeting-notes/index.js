@@ -34,6 +34,10 @@ const DEFAULT_CONFIG = {
   language: 'zh',
   chunkSeconds: 20,
   keepWav: false,
+  // 默认只听系统声音：外放时麦克风里全是对方的回声，会被误当成「我」的发言。
+  recordMic: false,
+  // 停止后按静音切句重转整段（质量比实时草稿好得多）。
+  retranscribe: true,
   vocabulary: '',
   minutesProvider: null,
   minutesModel: null,

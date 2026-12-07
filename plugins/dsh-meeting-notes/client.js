@@ -30,9 +30,6 @@ window.__ModuleLoader__.load({
     /** 历史列表里一次显示多少条（再多也没人翻，Host 侧本来就很少）。 */
     const LIST_LIMIT = 500
 
-    /** 实时原文最多显示多少条，多了自动滚到底只留最近的。 */
-    const LIVE_LIMIT = 10
-
     /** 排障：把异常打回 Host 写日志（页面控制台看不到时也能查）。 */
     function report(label, message) {
       try {
@@ -264,6 +261,7 @@ window.__ModuleLoader__.load({
       barTitle: { fontSize: 15, fontWeight: 650, letterSpacing: '-0.01em' },
       barSub: { fontSize: 12, color: C.label2 },
       barDivider: { color: C.label3, flex: 'none' },
+      recHint: { fontSize: 11.5, color: C.label3, flex: 'none' },
       recDot: { width: 9, height: 9, borderRadius: 5, background: C.error, flex: 'none' },
       recLabel: { fontSize: 13, color: C.error, fontWeight: 600, flex: 'none' },
       recClock: { font: '13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace', fontVariantNumeric: 'tabular-nums', flex: 'none' },
@@ -475,6 +473,17 @@ window.__ModuleLoader__.load({
         color: C.label2,
         fontVariantNumeric: 'tabular-nums',
         whiteSpace: 'nowrap',
+      },
+      rowTitleBox: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
+      rowApp: {
+        flex: 'none',
+        fontSize: 10.5,
+        lineHeight: '16px',
+        padding: '0 6px',
+        borderRadius: 999,
+        background: C.layer2,
+        color: C.label2,
+        fontWeight: 550,
       },
       rowTitle: {
         minWidth: 0,
@@ -721,6 +730,89 @@ window.__ModuleLoader__.load({
       audio: { width: '100%', display: 'block', height: 36, flex: '1 1 280px' },
       audioHint: { fontSize: 11.5, color: C.label3 },
 
+      // 自绘播放器（原生 <audio controls> 在自定义样式里进度条位置不可控）
+      playerRow: { display: 'flex', alignItems: 'center', gap: 10, width: '100%', flexWrap: 'wrap' },
+      playerButton: {
+        width: 30,
+        height: 30,
+        borderRadius: 999,
+        border: `1px solid ${C.border2}`,
+        background: C.layer2,
+        color: C.label1,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        cursor: 'pointer',
+        padding: 0,
+        flex: 'none',
+      },
+      playerTrack: {
+        position: 'relative',
+        flex: '1 1 240px',
+        minWidth: 160,
+        height: 22,
+        display: 'flex',
+        alignItems: 'center',
+        cursor: 'pointer',
+        touchAction: 'none',
+      },
+      playerRail: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        height: 6,
+        borderRadius: 3,
+        background: C.layer2,
+        boxShadow: `inset 0 0 0 1px ${C.border1}`,
+        overflow: 'hidden',
+      },
+      playerFill: { height: '100%', background: C.brand, borderRadius: 3 },
+      playerThumb: {
+        position: 'absolute',
+        width: 13,
+        height: 13,
+        marginLeft: -6.5,
+        borderRadius: 999,
+        background: C.brand,
+        boxShadow: `0 0 0 2px ${C.base}`,
+        pointerEvents: 'none',
+      },
+      playerTime: {
+        fontSize: 11.5,
+        color: C.label2,
+        flex: 'none',
+        font: '11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontVariantNumeric: 'tabular-nums',
+      },
+
+      // 会议信息
+      meetingCard: {
+        border: `1px solid ${C.border1}`,
+        borderRadius: 10,
+        background: C.layer1,
+        padding: '10px 14px',
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '6px 22px',
+      },
+      meetingItem: { display: 'flex', gap: 6, fontSize: 12, minWidth: 0 },
+      meetingLabel: { color: C.label3, flex: 'none' },
+      meetingValue: {
+        color: C.label1,
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+        maxWidth: 360,
+      },
+      liveFollow: {
+        fontSize: 11.5,
+        color: C.brand,
+        background: 'transparent',
+        border: 'none',
+        cursor: 'pointer',
+        padding: '0 2px',
+      },
+
       // 纪要（markdown）
       minutesWrap: {
         border: `1px solid ${C.border1}`,
@@ -862,6 +954,11 @@ window.__ModuleLoader__.load({
       }
       if (name === 'play') {
         return h('svg', box, h('path', { key: 'a', d: 'M9 6.5 17.5 12 9 17.5z', ...STROKE }))
+      }
+      if (name === 'pause') {
+        return h('svg', box,
+          h('path', { key: 'a', d: 'M9.5 6.5v11M14.5 6.5v11', ...STROKE }),
+        )
       }
       return h('svg', box, h('circle', { key: 'a', cx: 12, cy: 12, r: 8, ...STROKE }))
     }
@@ -1046,6 +1143,135 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ---------------------------------------------------------------- 会议信息
+
+    /** 会议信息行：会议软件、录音路线、设备、前台窗口、系统版本。 */
+    function meetingRowsOf(meta) {
+      const meeting = meta?.meeting ?? null
+      if (meeting === null || typeof meeting !== 'object') {
+        // 老档案没有 meeting 字段：至少把录音路线说清楚。
+        return meta?.speakerMode === undefined
+          ? []
+          : [{ label: '录音路线', value: meta.speakerMode === 'dual' ? '系统声音 + 麦克风' : '只听系统声音（对方）' }]
+      }
+      const rows = []
+      const push = (label, value) => {
+        if (typeof value === 'string' && value.trim() !== '') rows.push({ label, value: value.trim() })
+      }
+      const app = meeting.app ?? null
+      if (app !== null && typeof app.name === 'string') {
+        push('会议软件', app.viaBrowser === true ? `${app.name}（网页会议）` : app.name)
+      }
+      push('录音路线', meeting.speakerMode === 'dual' ? '系统声音 + 麦克风' : '只听系统声音（对方）')
+      push('输出设备', meeting.outputDevice)
+      if (meeting.speakerMode === 'dual') push('麦克风', meeting.inputDevice)
+      push('前台', typeof meeting.frontApp !== 'string' || meeting.frontApp === ''
+        ? null
+        : meeting.frontWindow === null || meeting.frontWindow === undefined || meeting.frontWindow === ''
+          ? meeting.frontApp
+          : `${meeting.frontApp} · ${meeting.frontWindow}`)
+      push('macOS', meeting.osVersion)
+      if (Number.isInteger(meta?.echoDropped) && meta.echoDropped > 0) push('回声过滤', `丢掉 ${meta.echoDropped} 条重复句`)
+      return rows
+    }
+
+    /** 会议信息卡片：一行一个「标签 + 值」，窄屏自动换行。 */
+    function MeetingCard({ meta }) {
+      const rows = useMemo(() => meetingRowsOf(meta), [meta])
+      if (rows.length === 0) return null
+      return h('div', { style: styles.meetingCard },
+        rows.map((row) => h('div', { key: row.label, style: styles.meetingItem },
+          h('span', { style: styles.meetingLabel }, row.label),
+          h('span', { style: styles.meetingValue, title: row.value }, row.value))),
+      )
+    }
+
+    // ---------------------------------------------------------------- 播放器
+
+    /**
+     * 录音播放器：自绘进度条。
+     *
+     * 不用原生 `<audio controls>`：原生控件在地窄、或时长解析慢一拍时，进度头会一直贴在末尾，
+     * 看着像「进度条永远在最后」。这里进度头位置完全由 `positionMs / duration` 算出来，
+     * 时长先用 meta 里的 durationMs 兜底，加载完再取音频自己的时长。
+     */
+    function Player({ audioRef, src, positionMs, durationHint, onSeek, onTimeUpdate, onLoadedMetadata, hint }) {
+      const [playing, setPlaying] = useState(false)
+      const [duration, setDuration] = useState(0)
+      const trackRef = useRef(null)
+      const total = duration > 0 ? duration : (Number(durationHint) || 0) / 1000
+      const percent = total > 0 ? Math.min(100, Math.max(0, (Number(positionMs) || 0) / 1000 / total * 100)) : 0
+
+      const toggle = useCallback(() => {
+        const node = audioRef.current
+        if (node === null || typeof node.play !== 'function') return
+        if (node.paused) {
+          const result = node.play()
+          if (result !== null && typeof result.catch === 'function') result.catch(() => {})
+        } else {
+          node.pause()
+        }
+      }, [audioRef])
+
+      const seekFromEvent = useCallback((event) => {
+        const track = trackRef.current
+        if (track === null || total <= 0) return
+        const rect = track.getBoundingClientRect()
+        if (rect.width <= 0) return
+        const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+        onSeek(Math.round(ratio * total * 1000))
+      }, [onSeek, total])
+
+      return h('div', { style: styles.playerRow },
+        h('audio', {
+          ref: audioRef,
+          src,
+          preload: 'metadata',
+          style: { display: 'none' },
+          onTimeUpdate,
+          onLoadedMetadata: (event) => {
+            const value = Number(event?.target?.duration)
+            if (Number.isFinite(value) && value > 0) setDuration(value)
+            onLoadedMetadata?.()
+          },
+          onPlay: () => setPlaying(true),
+          onPause: () => setPlaying(false),
+          onEnded: () => setPlaying(false),
+        }),
+        h('button', {
+          className: 'mn-ghost',
+          style: styles.playerButton,
+          title: playing ? '暂停' : '播放',
+          onClick: toggle,
+        }, h(Icon, { name: playing ? 'pause' : 'play', size: 15 })),
+        h('span', { style: styles.playerTime }, clockOf(Number(positionMs) || 0)),
+        h('div', {
+          ref: trackRef,
+          style: styles.playerTrack,
+          role: 'slider',
+          tabIndex: 0,
+          'aria-label': '录音进度',
+          'aria-valuemin': 0,
+          'aria-valuemax': Math.round(total),
+          'aria-valuenow': Math.round((Number(positionMs) || 0) / 1000),
+          onClick: seekFromEvent,
+          onKeyDown: (event) => {
+            if (event.key === 'ArrowRight') onSeek(Math.min(total * 1000, (Number(positionMs) || 0) + 5000))
+            else if (event.key === 'ArrowLeft') onSeek(Math.max(0, (Number(positionMs) || 0) - 5000))
+            else if (event.key === ' ' || event.key === 'Enter') {
+              event.preventDefault()
+              toggle()
+            }
+          },
+        },
+        h('div', { style: styles.playerRail },
+          h('div', { style: { ...styles.playerFill, width: `${percent}%` } })),
+        h('div', { style: { ...styles.playerThumb, left: `${percent}%`, top: '50%', transform: 'translateY(-50%)' } })),
+        h('span', { style: styles.playerTime }, clockOf(Math.round(total * 1000))),
+        typeof hint === 'string' && hint !== '' ? h('span', { style: styles.audioHint }, hint) : null,
+      )
+    }
+
     // ---------------------------------------------------------------- 录制条
 
     /** 顶部录制条：空闲 / 录制中 / 准备中 三种形态。 */
@@ -1108,6 +1334,12 @@ window.__ModuleLoader__.load({
           textStyle: styles.recTitle,
           inputStyle: styles.recTitleInput,
         }),
+        typeof recording.app === 'string' && recording.app !== ''
+          ? h('span', { style: styles.rowApp }, shortAppName(recording.app))
+          : null,
+        recording.micEnabled !== false
+          ? h('span', { style: styles.recHint }, '系统声音 + 麦克风')
+          : h('span', { style: styles.recHint }, '只听系统声音'),
         h('span', { style: { flex: 1 } }),
         h('button', {
           className: 'mn-solid',
@@ -1144,39 +1376,61 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- 实时原文
 
-    function LiveRow({ entry }) {
+    function LiveRow({ entry, micEnabled }) {
       const speaker = entry?.speaker === 'me' ? 'me' : 'them'
       return h('div', { style: styles.liveRow },
         h('span', { style: styles.liveTime }, clockOf(entry?.startMs)),
-        h('span', {
-          style: { ...styles.speakerTag, color: speaker === 'me' ? C.brand : C.warn },
-        }, speaker === 'me' ? '我' : '对方'),
+        micEnabled === false
+          ? null
+          : h('span', {
+            style: { ...styles.speakerTag, color: speaker === 'me' ? C.brand : C.warn },
+          }, speaker === 'me' ? '我' : '对方'),
         h('span', { style: styles.liveText }, String(entry?.text ?? '')),
       )
     }
 
-    /** 录制中滚动显示的最近几条原文，自动贴底。 */
-    function LiveFeed({ entries }) {
-      const list = useMemo(() => (Array.isArray(entries) ? entries.slice(-LIVE_LIMIT) : []), [entries])
+    /**
+     * 录制中滚动显示的实时原文：整场都留着，容器自己滚（不再只给最后 10 条）。
+     * 默认跟随最新，用户往上翻就停跟随，翻回底部再自动跟上。
+     */
+    function LiveFeed({ entries, micEnabled }) {
+      const list = useMemo(() => (Array.isArray(entries) ? entries : []), [entries])
       const boxRef = useRef(null)
+      const [follow, setFollow] = useState(true)
       const lastLength = list.length === 0 ? 0 : String(list[list.length - 1]?.text ?? '').length
 
-      // 只滚一下容器，没有定时器/监听器可释放（这个 effect 不产生资源）。
       useEffect(() => {
         const node = boxRef.current
-        if (node === null) return
+        if (node === null || !follow) return
         node.scrollTop = node.scrollHeight
-      }, [list.length, lastLength])
+      }, [list.length, lastLength, follow])
+
+      const onScroll = useCallback(() => {
+        const node = boxRef.current
+        if (node === null) return
+        const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 24
+        setFollow(atBottom)
+      }, [])
 
       return h('div', { style: styles.live },
         h('div', { style: styles.liveHead },
           h('span', { style: styles.liveTitle }, '实时原文'),
-          h('span', { style: styles.liveHint }, `最近 ${LIVE_LIMIT} 条 · 每 20 秒出一段`),
+          h('span', { style: styles.liveHint }, `${list.length} 条 · 每 20 秒出一段`),
+          h('span', { style: { flex: 1 } }),
+          list.length === 0
+            ? null
+            : h('button', {
+              className: 'mn-ghost',
+              style: styles.liveFollow,
+              onClick: () => setFollow((current) => !current),
+            }, follow ? '跟随最新' : '已暂停跟随'),
         ),
         list.length === 0
-          ? h('div', { style: styles.liveEmpty }, '正在听……（每 20 秒出一段）')
-          : h('div', { ref: boxRef, style: styles.liveBody },
-            list.map((entry, index) => h(LiveRow, { key: `${index}-${entry?.startMs ?? 0}`, entry }))),
+          ? h('div', { style: styles.liveEmpty }, micEnabled === false
+            ? '正在听系统声音……（只听对方，不录麦克风；每 20 秒出一段）'
+            : '正在听……（每 20 秒出一段）')
+          : h('div', { ref: boxRef, style: styles.liveBody, onScroll },
+            list.map((entry, index) => h(LiveRow, { key: `${index}-${entry?.startMs ?? 0}`, entry, micEnabled }))),
       )
     }
 
@@ -1195,6 +1449,12 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /** 列表里的会议软件标签：去掉厂商前缀，「Microsoft Teams」显示成「Teams」。 */
+    function shortAppName(name) {
+      const value = String(name ?? '').trim()
+      return value.replace(/^Microsoft\s+/iu, '').slice(0, 12)
+    }
+
     function HistoryRow({ record, onOpen }) {
       const summary = typeof record?.summary === 'string' ? record.summary.trim() : ''
       const title = typeof record?.title === 'string' && record.title.trim() !== '' ? record.title : '未命名会议'
@@ -1211,7 +1471,11 @@ window.__ModuleLoader__.load({
         },
       },
       h('span', { style: styles.rowDate }, dateTimeText(record?.startedAt)),
-      h('span', { style: styles.rowTitle }, title),
+      h('span', { style: styles.rowTitleBox },
+        typeof record?.app === 'string' && record.app !== ''
+          ? h('span', { style: styles.rowApp }, shortAppName(record.app))
+          : null,
+        h('span', { style: styles.rowTitle, title }, title)),
       h(StatusBadge, { status: record?.status }),
       h('span', { style: styles.rowDuration }, durationText(record?.durationMs)),
       h('span', { style: styles.rowSummary }, summary === '' ? '—' : summary),
@@ -1467,8 +1731,9 @@ window.__ModuleLoader__.load({
       return rows
     }
 
-    /** 原文里「我 / 对方」两色标签；导入的官方转写没有说话人，就不贴标签。 */
-    function speakerChip(speaker) {
+    /** 原文里「我 / 对方」两色标签；导入的官方转写没有说话人、单人轨不贴标签。 */
+    function speakerChip(speaker, singleTrack = false) {
+      if (singleTrack) return null
       if (speaker !== 'me' && speaker !== 'them') return null
       return h('span', {
         style: { ...styles.trTag, color: speaker === 'me' ? C.brand : C.warn },
@@ -1477,7 +1742,7 @@ window.__ModuleLoader__.load({
 
     /** 「原文」标签页：每条 mm:ss + 我/对方 + 文本，点一条跳到录音对应位置。 */
     function TranscriptPanel(props) {
-      const { rows, positionMs, onSeek, sourceMode, autoLoading, hasSwitch, onSwitchSource, emptyText, note } = props
+      const { rows, positionMs, onSeek, sourceMode, autoLoading, hasSwitch, onSwitchSource, emptyText, note, singleTrack } = props
       let activeIndex = -1
       for (let index = 0; index < rows.length; index += 1) {
         const ms = rows[index].ms
@@ -1528,7 +1793,7 @@ window.__ModuleLoader__.load({
                   : undefined,
               },
               h('span', { style: styles.trTime }, seekable ? clockOf(row.ms) : ''),
-              speakerChip(row.speaker),
+              speakerChip(row.speaker, singleTrack === true),
               h('span', { style: styles.trText }, row.text),
               )
             })),
@@ -1666,7 +1931,8 @@ window.__ModuleLoader__.load({
 
       const onTimeUpdate = useCallback((event) => {
         const ms = Math.round((event.target.currentTime || 0) * 1000)
-        setPositionMs((current) => (Math.abs(current - ms) >= 900 ? ms : current))
+        // 200ms 一档：进度条跟着走，又不至于每次都重渲染。
+        setPositionMs((current) => (Math.abs(current - ms) >= 200 ? ms : current))
       }, [])
 
       const onLoadedMetadata = useCallback(() => {
@@ -1748,7 +2014,11 @@ window.__ModuleLoader__.load({
               h(StatusBadge, { status }),
               h('span', null, fullDateText(meta?.startedAt)),
               h('span', null, durationText(meta?.durationMs)),
+              typeof meta?.meeting?.app?.kind === 'string' && meta.meeting.app.kind !== ''
+                ? h('span', { style: styles.sourceChip }, meta.meeting.app.kind)
+                : null,
               h('span', { style: styles.sourceChip }, officialImported ? '官方转写' : '自动转写'),
+              meta?.retranscribed === true ? h('span', { style: styles.sourceChip }, '整段重转') : null,
               typeof meta?.minutesModel === 'string' && meta.minutesModel !== ''
                 ? h('span', null, `纪要模型 ${meta.minutesModel}`)
                 : null,
@@ -1813,6 +2083,7 @@ window.__ModuleLoader__.load({
           ),
         ),
         notice === null ? null : h('div', { style: styles.notice }, notice),
+        h(MeetingCard, { meta }),
         h('div', { style: styles.tabs },
           tabs.map(([id, label]) => h('button', {
             key: id,
@@ -1821,19 +2092,18 @@ window.__ModuleLoader__.load({
           }, label))),
         audioAvailable
           ? h('div', { key: 'audio', style: audioWrapStyle },
-            h('audio', {
-              ref: audioRef,
-              controls: true,
-              preload: 'metadata',
+            h(Player, {
+              audioRef,
               src: `${API}/audio?id=${encodeURIComponent(metaId ?? '')}`,
-              style: styles.audio,
+              positionMs,
+              durationHint: Number(meta?.durationMs) || 0,
+              onSeek: seek,
               onTimeUpdate,
               onLoadedMetadata,
-            }),
-            h('span', { style: styles.audioHint },
-              tab === 'audio'
+              hint: tab === 'audio'
                 ? '录音只在本机，删档案就一起删掉。'
-                : '点下面任意一句，跳到录音对应时间。'))
+                : '点下面任意一句，跳到录音对应时间。',
+            }))
           : null,
         tab === 'minutes' ? minutesBody : null,
         tab === 'transcript'
@@ -1847,6 +2117,8 @@ window.__ModuleLoader__.load({
             onSwitchSource,
             note: autoNote,
             emptyText: transcriptEmptyText,
+            singleTrack: meta?.speakerMode === 'system-only'
+              || (rows.length > 0 && !rows.some((row) => row.speaker === 'me')),
           })
           : null,
         tab === 'audio' && !audioAvailable
@@ -2312,7 +2584,9 @@ window.__ModuleLoader__.load({
             onSetup: runSetup,
             bannerRef,
           }),
-          recording === null ? null : h(LiveFeed, { entries: liveEntries }),
+          recording === null
+            ? null
+            : h(LiveFeed, { entries: liveEntries, micEnabled: recording.micEnabled !== false }),
           recording !== null || finalizing.length === 0
             ? null
             : h('div', { style: styles.notice },

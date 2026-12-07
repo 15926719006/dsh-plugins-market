@@ -56,16 +56,51 @@ export function flattenEntries(transcript) {
   return out
 }
 
-/** 说话人标签。 */
+/** 说话人标签。单人轨（只听系统声音）时不给标签，免得满屏「对方：」。 */
 export function speakerLabel(speaker) {
   if (speaker === 'me') return '我'
   if (speaker === 'them') return '对方'
   return ''
 }
 
+/**
+ * 这场会是不是「只听系统声音」的单人轨。
+ *
+ * 除了看 `meta.speakerMode`，也接受「原文里一条「我」都没有」的老档案：
+ * 0.1.x 录的档案没有这个字段，重转后只剩对方的话，不该满屏贴「对方：」。
+ */
+export function isSingleTrack(meta, entries = null) {
+  if (meta?.speakerMode === 'system-only') return true
+  if (meta?.speakerMode === 'dual') return false
+  if (!Array.isArray(entries) || entries.length === 0) return false
+  return !entries.some((entry) => entry.speaker === 'me')
+}
+
+/** 会议信息（Markdown 列表行）。 */
+export function renderMeetingLines(meta) {
+  const meeting = meta?.meeting ?? null
+  if (meeting === null || typeof meeting !== 'object') return []
+  const lines = []
+  const app = meeting.app ?? null
+  if (app !== null && typeof app.name === 'string' && app.name !== '') {
+    lines.push(`- 会议软件：${app.viaBrowser === true ? `${app.name}（网页会议）` : app.name}`)
+  }
+  if (typeof meeting.outputDevice === 'string' && meeting.outputDevice !== '') {
+    lines.push(`- 输出设备：${meeting.outputDevice}`)
+  }
+  if (meeting.speakerMode === 'dual' && typeof meeting.inputDevice === 'string' && meeting.inputDevice !== '') {
+    lines.push(`- 麦克风：${meeting.inputDevice}`)
+  }
+  if (typeof meeting.osVersion === 'string' && meeting.osVersion !== '') {
+    lines.push(`- macOS：${meeting.osVersion}`)
+  }
+  return lines
+}
+
 /** 原文 Markdown（人读时间轴）。 */
 export function renderTranscriptMd(meta, transcript) {
   const entries = flattenEntries(transcript)
+  const singleTrack = isSingleTrack(meta, entries)
   const lines = []
   lines.push(`# 原文 · ${meta?.title ?? '未命名会议'}`)
   lines.push('')
@@ -73,8 +108,10 @@ export function renderTranscriptMd(meta, transcript) {
   lines.push(`- 时长：${formatClock(meta?.durationMs ?? 0)}`)
   const sourceLabel = meta?.transcriptSource === 'imported'
     ? '导入的官方转写'
-    : `本机转写（whisper.cpp / ${meta?.whisperModel ?? '模型'}）`
+    : `本机转写（whisper.cpp / ${meta?.whisperModel ?? '模型'}${meta?.retranscribed === true ? ' · 整段重转' : ''}）`
   lines.push(`- 来源：${sourceLabel}`)
+  lines.push(`- 录音路线：${singleTrack ? '只听系统声音（对方）' : '系统声音 + 麦克风（双轨）'}`)
+  lines.push(...renderMeetingLines(meta))
   lines.push('')
   lines.push('## 时间轴')
   lines.push('')
@@ -82,7 +119,7 @@ export function renderTranscriptMd(meta, transcript) {
     lines.push('（没有识别到语音）')
   } else {
     for (const entry of entries) {
-      const label = speakerLabel(entry.speaker)
+      const label = singleTrack ? '' : speakerLabel(entry.speaker)
       const prefix = label === '' ? '' : `${label}：`
       lines.push(`[${formatClock(entry.startMs)}] ${prefix}${entry.text}`)
     }
@@ -155,6 +192,8 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
       transcriptMd: join(dir, 'transcript.md'),
       autoJson: join(dir, 'transcript.auto.json'),
       autoMd: join(dir, 'transcript.auto.md'),
+      liveJson: join(dir, 'transcript.live.json'),
+      liveMd: join(dir, 'transcript.live.md'),
       minutes: join(dir, 'minutes.md'),
       wav: join(dir, 'audio.wav'),
       m4a: join(dir, 'audio.m4a'),
@@ -187,7 +226,7 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
     return writeMeta(id, { ...current, ...patch })
   }
 
-  async function createRecord({ id, title, startedAt = new Date(), whisperModel, language }) {
+  async function createRecord({ id, title, startedAt = new Date(), whisperModel, language, speakerMode = 'system-only' }) {
     const view = await ensureRecordDirs(id)
     const meta = {
       id,
@@ -200,6 +239,9 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
       summary: '',
       whisperModel: whisperModel ?? null,
       language: language ?? 'zh',
+      speakerMode,
+      meeting: null,
+      retranscribed: false,
       minutesModel: null,
       error: null,
       createdAt: new Date().toISOString(),
@@ -231,6 +273,14 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
     const transcript = await readTranscript(id)
     transcript.blocks.push(block)
     return saveTranscript(id, transcript)
+  }
+
+  /** 整段重转替换原文前，把实时草稿留底（`transcript.live.*`），出问题还能对照。 */
+  async function archiveLiveTranscript(id, transcript) {
+    const view = await ensureRecordDirs(id)
+    const meta = (await readMeta(id)) ?? { id }
+    await writeJson(view.liveJson, transcript)
+    await writeFile(view.liveMd, renderTranscriptMd(meta, transcript), 'utf8')
   }
 
   async function readMinutes(id) {
@@ -276,6 +326,9 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
       status: meta.status,
       summary: meta.summary ?? '',
       transcriptSource: meta.transcriptSource === 'imported' ? 'imported' : 'auto',
+      speakerMode: meta.speakerMode === 'dual' ? 'dual' : 'system-only',
+      app: meta.meeting?.app?.kind ?? null,
+      retranscribed: meta.retranscribed === true,
       hasAudio: audio !== null,
       error: meta.error ?? null,
       keywords: keywordsOf(meta, transcript),
@@ -375,6 +428,7 @@ export function createStore({ root = DEFAULT_ROOT } = {}) {
     readTranscript,
     saveTranscript,
     appendBlock,
+    archiveLiveTranscript,
     readMinutes,
     writeMinutes,
     hasAudio,
