@@ -45,6 +45,12 @@ jobs:
         with:
           path: site
 
+      # The artifacts API can lag a few seconds behind the upload: deploy-pages
+      # then reports "Found 0 artifact(s)" and the deployment fails. Give the
+      # artifact time to be indexed before deploying.
+      - name: Wait for the Pages artifact to be indexed
+        run: sleep 20
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
