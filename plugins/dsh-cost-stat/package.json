@@ -1,9 +1,9 @@
 {
   "name": "@local/cost-stat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Estimated model spend of the current Session, shown beside the composer statistics.",
+  "description": "Estimated model spend of the current Session, using the models.dev catalog and the same rules as the dsh-context plugin.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -12,19 +12,29 @@
   },
   "files": [
     "index.js",
+    "pricing.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "test/pricing.test.mjs",
     "docs/*.png"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
+  },
+  "scripts": {
+    "test": "node --test test/pricing.test.mjs"
   }
 }

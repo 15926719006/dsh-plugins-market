@@ -165,8 +165,8 @@
         "zh": "任务花费"
       },
       "description": {
-        "en": "Estimates the model spend of the current Session using DeepSeek's published pricing: peak/off-peak and cached/uncached input are priced separately, with per-turn and cumulative amounts.",
-        "zh": "按 DeepSeek 计费标准估算当前会话的模型调用花费：输入/输出、缓存命中/未命中、高峰/空闲分别计价，输入框下方显示累计、每条回复底部显示本轮金额。"
+        "en": "Estimates the model spend of the current Session with the models.dev catalog and the dsh-context plugin's rules: only DeepSeek official doubles at peak, other providers bill the listed rate, with per-turn and cumulative amounts.",
+        "zh": "按 models.dev 价目估算当前会话花费，规则与「上下文」插件一致：仅 DeepSeek 官方高峰 2 倍、其余供应商按挂牌价；输入框下方显示累计，每条回复底部显示本轮金额。"
       },
       "category": "tools",
       "labels": [

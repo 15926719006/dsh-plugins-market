@@ -5,16 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const NS = 'cost-stat';
 
-    /**
-     * Fallback price table in CNY per 1,000,000 tokens, used only when the Host
-     * `costUsage` projection is unavailable. The projection prices every request
-     * at its own timestamp; this table can only price the whole Session at the
-     * period in force now, which is why such a reading is shown with a "≈".
-     */
-    const RATES = {
-      peak: { miss: 2, hit: 0.04, output: 8 },
-      offPeak: { miss: 1, hit: 0.02, output: 4 },
-    };
+    /** The CNY glyph; the catalog is USD, the display is RMB like the context plugin. */
     const CURRENCY = '¥';
 
     const CSS = [
@@ -39,72 +30,60 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       'tip.head': '本任务花费 {cost}',
-      'tip.uncached': '输入（未命中缓存）{tokens} tok × {price}/M = {cost}',
-      'tip.cacheRead': '输入（命中缓存）{tokens} tok × {price}/M = {cost}',
-      'tip.cacheWrite': '缓存写入 {tokens} tok × {price}/M = {cost}',
-      'tip.output': '输出 {tokens} tok × {price}/M = {cost}',
-      'tip.peak': '当前为高峰时段：¥{miss}（未命中）· ¥{hit}（命中）· ¥{out}（输出）每百万 tok',
-      'tip.offPeak': '当前为空闲时段（半价）：¥{miss} · ¥{hit} · ¥{out} 每百万 tok',
-      'tip.estimateNote': '近似值：按当前时段单价折算整条会话',
-      'exact.uncached': '输入（未命中缓存）{tokens} tok = {cost}',
-      'exact.cacheRead': '输入（命中缓存）{tokens} tok = {cost}',
-      'exact.cacheWrite': '缓存写入 {tokens} tok = {cost}',
-      'exact.output': '输出 {tokens} tok = {cost}',
-      'exact.split': '按每条请求的时段计价：高峰 {peak} · 空闲 {off}',
-      'exact.note': '依据会话日志中每条请求的用量与时间戳',
+      'line.uncached': '输入（未命中缓存） {tokens} tok = {cost}',
+      'line.cacheRead': '输入（命中缓存） {tokens} tok = {cost}',
+      'line.cacheWrite': '缓存写入 {tokens} tok = {cost}',
+      'line.output': '输出 {tokens} tok = {cost}',
+      'line.split': '高峰（DeepSeek 官方 2 倍价）{peak} · 标准价 {standard}',
+      'line.splitStandard': '全部按挂牌价 {standard}（未走 DeepSeek 官方高峰价）',
+      'line.price': '价目 {provider} · {model}：{miss} / {hit} / {write} / {out} 美元每百万 tok（未命中 / 命中 / 写入 / 输出）',
+      'line.priceAlias': '价目 {provider} · {model}（按 {catalog} 计价）：{miss} / {hit} / {write} / {out} 美元每百万 tok',
+      'line.more': '另有 {n} 个模型计价',
+      'line.source': '按 models.dev 价目、逐条请求计费，与「上下文」插件同源；人民币按 1 元 = 0.15 美元折算。',
+      'line.sourceBackground': '按 models.dev 价目、逐条请求计费；人民币按 1 元 = 0.15 美元折算。',
+      'line.sourceBuiltin': '内置 DeepSeek 价目（未能读取 models.dev 目录）；人民币按 1 元 = 0.15 美元折算。',
+      'line.unpriced': '未定价（不计入金额）：{models}',
       'turn.title': '本轮花费 {cost}',
     };
 
     const EN = {
       'tip.head': 'Spent on this task: {cost}',
-      'tip.uncached': 'Input (cache miss) {tokens} tok × {price}/M = {cost}',
-      'tip.cacheRead': 'Input (cache hit) {tokens} tok × {price}/M = {cost}',
-      'tip.cacheWrite': 'Cache write {tokens} tok × {price}/M = {cost}',
-      'tip.output': 'Output {tokens} tok × {price}/M = {cost}',
-      'tip.peak': 'Peak hours: ¥{miss} miss · ¥{hit} hit · ¥{out} output per 1M tok',
-      'tip.offPeak': 'Off-peak (half price): ¥{miss} · ¥{hit} · ¥{out} per 1M tok',
-      'tip.estimateNote': 'Approximate: the whole Session priced at the current period',
-      'exact.uncached': 'Input (cache miss) {tokens} tok = {cost}',
-      'exact.cacheRead': 'Input (cache hit) {tokens} tok = {cost}',
-      'exact.cacheWrite': 'Cache write {tokens} tok = {cost}',
-      'exact.output': 'Output {tokens} tok = {cost}',
-      'exact.split': 'Priced per request: peak {peak} · off-peak {off}',
-      'exact.note': 'From each request usage and timestamp in the Session log',
+      'line.uncached': 'Input (cache miss) {tokens} tok = {cost}',
+      'line.cacheRead': 'Input (cache hit) {tokens} tok = {cost}',
+      'line.cacheWrite': 'Cache write {tokens} tok = {cost}',
+      'line.output': 'Output {tokens} tok = {cost}',
+      'line.split': 'Peak (DeepSeek official, 2x) {peak} · standard {standard}',
+      'line.splitStandard': 'All at the listed rate {standard} (no DeepSeek official peak pricing)',
+      'line.price': 'Rates {provider} · {model}: {miss} / {hit} / {write} / {out} USD per 1M tok (miss / hit / write / out)',
+      'line.priceAlias': 'Rates for {provider} · {model} (priced as {catalog}): {miss} / {hit} / {write} / {out} USD per 1M tok',
+      'line.more': '{n} more models priced',
+      'line.source': 'models.dev rates, priced per request, same catalog as the context plugin; CNY at 1 CNY = 0.15 USD.',
+      'line.sourceBackground': 'models.dev rates, priced per request; CNY at 1 CNY = 0.15 USD.',
+      'line.sourceBuiltin': 'Built-in DeepSeek rates (models.dev catalog was unavailable); CNY at 1 CNY = 0.15 USD.',
+      'line.unpriced': 'Not priced (excluded): {models}',
       'turn.title': 'Spent on this turn: {cost}',
     };
 
-    /** Beijing is UTC+8 with no daylight saving, so wall-clock math needs no tz table. */
-    function beijingHourWeekday(now) {
-      const shifted = new Date(now.getTime() + 8 * 3600000);
-      return { weekday: shifted.getUTCDay(), hour: shifted.getUTCHours() };
-    }
-
-    /** Fallback period only: the Host projection prices each request itself. */
-    function isPeak(now) {
-      const { weekday, hour } = beijingHourWeekday(now);
-      if (weekday === 0 || weekday === 6) return false;
-      return (hour >= 9 && hour < 12) || (hour >= 14 && hour < 18);
-    }
-
-    /** Compact money text: two decimals from one unit up, more precision below. */
+    /**
+     * Money text, matching the context plugin: two decimals from one yuan up,
+     * two significant digits below, and ¥0.00 for nothing.
+     */
     function money(value) {
       if (!Number.isFinite(value) || value <= 0) return CURRENCY + '0.00';
-      if (value >= 100) return CURRENCY + value.toFixed(1);
-      if (value >= 1) return CURRENCY + value.toFixed(2);
-      if (value >= 0.01) return CURRENCY + value.toFixed(3);
-      if (value >= 0.0001) return CURRENCY + value.toFixed(4);
-      return '<' + CURRENCY + '0.0001';
+      return CURRENCY + (value >= 1 ? value.toFixed(2) : value.toPrecision(2));
+    }
+
+    /** A catalog rate in USD per 1,000,000 tokens. */
+    function rateText(value) {
+      if (!Number.isFinite(value)) return '?';
+      return String(Number(value.toPrecision(3)));
     }
 
     function exactTokens(count) {
       return Math.round(count).toLocaleString('en-US');
     }
 
-    function priceText(value) {
-      return CURRENCY + String(value);
-    }
-
-    /** Receipt glyph: a bill with two ruled lines, drawn in `currentColor`. */
+    /** Receipt glyph: a bill with two ruled lines, drawn in currentColor. */
     function ReceiptIcon() {
       return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true, focusable: 'false' },
         h('path', {
@@ -154,119 +133,72 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'dsh-cost-stat__turn', title }, costText);
     }
 
+    /** The tooltip body: per-category totals, the peak/standard split and the rates. */
+    function detailLines(projected, tr) {
+      const lines = [tr('tip.head', { cost: money(projected.cost) })];
+      const categories = [
+        ['line.uncached', projected.uncachedInputTokens, projected.uncachedCost],
+        ['line.cacheRead', projected.cacheReadTokens, projected.cacheReadCost],
+        ['line.cacheWrite', projected.cacheWriteTokens, projected.cacheWriteCost],
+        ['line.output', projected.outputTokens, projected.outputCost],
+      ];
+      for (const [key, tokens, cost] of categories) {
+        if (!(tokens > 0)) continue;
+        lines.push(tr(key, { tokens: exactTokens(tokens), cost: money(cost) }));
+      }
+      if (projected.peakCost > 0) {
+        lines.push(tr('line.split', {
+          peak: money(projected.peakCost),
+          standard: money(projected.standardCost),
+        }));
+      } else {
+        lines.push(tr('line.splitStandard', { standard: money(projected.standardCost) }));
+      }
+      const models = Array.isArray(projected.models) ? projected.models : [];
+      const priced = models.filter((model) => model.priced === true);
+      for (const model of priced.slice(0, 3)) {
+        if (model.rate === undefined) continue;
+        const catalog = model.as ?? model.provider + ' · ' + model.model;
+        const key = model.via === undefined || model.via === 'direct' ? 'line.price' : 'line.priceAlias';
+        lines.push(tr(key, {
+          provider: model.provider,
+          model: model.model,
+          catalog,
+          miss: rateText(model.rate.miss),
+          hit: rateText(model.rate.hit),
+          write: rateText(model.rate.write),
+          out: rateText(model.rate.out),
+        }));
+      }
+      if (priced.length > 3) lines.push(tr('line.more', { n: priced.length - 3 }));
+      const unpriced = models.filter((model) => model.priced !== true);
+      if (unpriced.length > 0) {
+        lines.push(tr('line.unpriced', {
+          models: unpriced.map((model) => model.provider + ' · ' + model.model).join(', '),
+        }));
+      }
+      const sourceKey = projected.priceSource === 'builtin' ? 'line.sourceBuiltin'
+        : projected.priceSource === 'dsh-context' ? 'line.source'
+          : 'line.sourceBackground';
+      lines.push(tr(sourceKey));
+      return lines;
+    }
+
     /**
      * One stat cell after the token count: the spend of this Session.
      *
-     * The Host `costUsage` projection prices every request in the log at the
-     * rate in force at that request's timestamp, so the reading stays exact
-     * across a peak/off-peak boundary. Without it the cell falls back to the
-     * shipped `tokenUsage` total priced at the current period and marks the
-     * figure with "≈".
+     * The Host costUsage projection prices every request against the models.dev
+     * catalog with the same rules as the dsh-context plugin, so the figure matches
+     * that plugin's estimate. Without the projection there is nothing honest to
+     * show, so the cell renders nothing.
      */
     function CostPill(props) {
-      const usage = props.useProjection('tokenUsage');
       const projected = props.useProjection('costUsage');
       const t = props.t;
-      const [, tick] = React.useState(0);
-
-      // The fallback reading depends on the period in force, which changes
-      // while a Session sits idle at a boundary.
-      React.useEffect(() => {
-        const timer = setInterval(() => tick((value) => value + 1), 30000);
-        return () => clearInterval(timer);
-      }, []);
-
+      if (projected === undefined || projected === null) return null;
+      if (typeof projected.cost !== 'number' || projected.cost <= 0) return null;
       const tr = (key, params) => (typeof t === 'function' ? t(key, params) : key);
-
-      // Exact reading: the Host folded the whole log with per-request pricing.
-      if (projected !== undefined && projected !== null && typeof projected.cost === 'number' && projected.cost > 0) {
-        const totalText = money(projected.cost);
-        const lines = [tr('tip.head', { cost: totalText })];
-        if (projected.uncachedInputTokens > 0) {
-          lines.push(tr('exact.uncached', {
-            tokens: exactTokens(projected.uncachedInputTokens),
-            cost: money(projected.uncachedCost),
-          }));
-        }
-        if (projected.cacheReadTokens > 0) {
-          lines.push(tr('exact.cacheRead', {
-            tokens: exactTokens(projected.cacheReadTokens),
-            cost: money(projected.cacheReadCost),
-          }));
-        }
-        if (projected.cacheWriteTokens > 0) {
-          lines.push(tr('exact.cacheWrite', {
-            tokens: exactTokens(projected.cacheWriteTokens),
-            cost: money(projected.cacheWriteCost),
-          }));
-        }
-        if (projected.outputTokens > 0) {
-          lines.push(tr('exact.output', {
-            tokens: exactTokens(projected.outputTokens),
-            cost: money(projected.outputCost),
-          }));
-        }
-        lines.push(tr('exact.split', {
-          peak: money(projected.peakCost),
-          off: money(projected.offPeakCost),
-        }));
-        lines.push(tr('exact.note'));
-        return cell(lines.join('\n'), totalText);
-      }
-
-      // Fallback: price the whole-log token total at the period in force now.
-      if (usage === undefined || usage === null) return null;
-
-      const uncached = usage.uncachedInputTokens ?? 0;
-      const cacheRead = usage.cacheReadTokens ?? 0;
-      const cacheWrite = usage.cacheWriteTokens ?? 0;
-      const output = usage.outputTokens ?? 0;
-      if (uncached + cacheRead + cacheWrite + output === 0) return null;
-
-      const peak = isPeak(new Date());
-      const rate = peak ? RATES.peak : RATES.offPeak;
-      const uncachedCost = (uncached / 1e6) * rate.miss;
-      const cacheReadCost = (cacheRead / 1e6) * rate.hit;
-      const cacheWriteCost = (cacheWrite / 1e6) * rate.miss;
-      const outputCost = (output / 1e6) * rate.output;
-      const totalText = money(uncachedCost + cacheReadCost + cacheWriteCost + outputCost);
-
-      const lines = [tr('tip.head', { cost: totalText })];
-      if (uncached > 0) {
-        lines.push(tr('tip.uncached', {
-          tokens: exactTokens(uncached),
-          price: priceText(rate.miss),
-          cost: money(uncachedCost),
-        }));
-      }
-      if (cacheRead > 0) {
-        lines.push(tr('tip.cacheRead', {
-          tokens: exactTokens(cacheRead),
-          price: priceText(rate.hit),
-          cost: money(cacheReadCost),
-        }));
-      }
-      if (cacheWrite > 0) {
-        lines.push(tr('tip.cacheWrite', {
-          tokens: exactTokens(cacheWrite),
-          price: priceText(rate.miss),
-          cost: money(cacheWriteCost),
-        }));
-      }
-      if (output > 0) {
-        lines.push(tr('tip.output', {
-          tokens: exactTokens(output),
-          price: priceText(rate.output),
-          cost: money(outputCost),
-        }));
-      }
-      lines.push(tr(peak ? 'tip.peak' : 'tip.offPeak', {
-        miss: rate.miss,
-        hit: rate.hit,
-        out: rate.output,
-      }));
-      lines.push(tr('tip.estimateNote'));
-      return cell(lines.join('\n'), '≈' + totalText);
+      return cell(detailLines(projected, tr).join('\n'), money(projected.cost));
     }
 
     return {

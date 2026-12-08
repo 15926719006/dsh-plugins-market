@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Task Cost",
-    "description": "Estimates the current Session model spend with DeepSeek pricing, cumulative under the composer and per-turn at each reply."
+    "description": "Estimated spend of the current Session using the models.dev catalog and the dsh-context plugin's rules: only DeepSeek official doubles at peak, other providers bill the listed rate."
   }
 }
