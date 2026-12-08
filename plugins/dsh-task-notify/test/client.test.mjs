@@ -228,3 +228,47 @@ test('a waiting card names the Session that is asking', () => {
     { title: '需要你回答', body: '有一个操作在等你处理。' },
   )
 })
+
+test('a shown card stays held so its click handler survives garbage collection', () => {
+  const harness = boot({ permission: 'granted' })
+  harness.dispatch({ kind: 'completed', sessionId: 'session-a', title: 'A', body: '' })
+
+  // The page holds the card itself: a wrapper only the test references would be
+  // collected by the browser and its onclick silently dropped.
+  assert.equal(plugin._internals.liveCards.get('dsh-task-notify:session-a'), harness.cards[0])
+
+  harness.cards[0].onclick()
+  assert.equal(plugin._internals.liveCards.size, 0, 'a clicked card is let go')
+  assert.deepEqual(harness.opened, ['session-a'])
+})
+
+test('a card closed by the system stops being held', () => {
+  const harness = boot({ permission: 'granted' })
+  harness.dispatch({ kind: 'completed', sessionId: 'session-a', title: 'A', body: '' })
+  assert.equal(plugin._internals.liveCards.size, 1)
+
+  harness.cards[0].onclose()
+  assert.equal(plugin._internals.liveCards.size, 0)
+})
+
+test('a newer card for one Session replaces the held card', () => {
+  const harness = boot({ permission: 'granted' })
+  harness.dispatch({ kind: 'completed', sessionId: 'session-a', title: 'A1', body: '' })
+  harness.dispatch({ kind: 'completed', sessionId: 'session-a', title: 'A2', body: '' })
+
+  assert.equal(plugin._internals.liveCards.size, 1)
+  assert.equal(plugin._internals.liveCards.get('dsh-task-notify:session-a'), harness.cards[1])
+  assert.equal(harness.cards[0].closed, true, 'the replaced card is dismissed, not left dead')
+})
+
+test('holding too many cards closes the oldest instead of leaking them', () => {
+  const harness = boot({ permission: 'granted' })
+  for (let index = 0; index < 66; index += 1) {
+    harness.dispatch({ kind: 'completed', sessionId: `session-${index}`, title: String(index), body: '' })
+  }
+
+  assert.equal(plugin._internals.liveCards.size, 64)
+  assert.equal(harness.cards[0].closed, true)
+  assert.equal(harness.cards[1].closed, true)
+  assert.equal(harness.cards[2].closed, false)
+})

@@ -209,7 +209,63 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Browser cards this page keeps clickable.
+     *
+     * Chromium ties a card's click handler to its Notification wrapper: once the
+     * wrapper is unreachable, the system card survives but `onclick` is gone, so
+     * clicking it only brings the app forward and never selects the Session.
+     * Holding each card here keeps the handler alive; the oldest card is closed
+     * once more than LIVE_LIMIT are held, so a long run cannot pile up forever.
+     */
+    const LIVE_LIMIT = 64
+
+    /** Live cards, keyed by their per-Session tag. */
+    const liveCards = new Map()
+
+    /**
+     * Hold one card until it is clicked, closed, or pushed out by newer cards.
+     * @param tag - per-Session identity the system already uses to replace cards.
+     * @param card - the browser notification.
+     * @returns a release callback for the card's click handler.
+     */
+    function retain(tag, card) {
+      const previous = liveCards.get(tag)
+      if (previous !== undefined && previous !== card) {
+        liveCards.delete(tag)
+        // The system replaced that card when this one reused its tag.
+        try {
+          previous.close()
+        } catch {
+          // Already gone.
+        }
+      }
+      liveCards.set(tag, card)
+      const release = () => {
+        if (liveCards.get(tag) === card) liveCards.delete(tag)
+      }
+      card.onclose = release
+      card.onerror = release
+      while (liveCards.size > LIVE_LIMIT) {
+        const oldest = liveCards.entries().next().value
+        if (oldest === undefined) break
+        liveCards.delete(oldest[0])
+        try {
+          oldest[1].close()
+        } catch {
+          // Already gone.
+        }
+      }
+      return release
+    }
+
+    /**
      * Show one record as a native notification, or leave it to the Host.
+     *
+     * A card must stay reachable from JavaScript for as long as it is shown:
+     * Chromium drops the click handler together with a collected Notification
+     * wrapper, leaving a card that still brings the app forward but can no
+     * longer select the Session it belongs to. The page therefore holds every
+     * card it shows until the card is clicked, closed, or pushed out.
      *
      * A record the Host posted itself (`record.native`) must not become a second
      * browser card: the page only remembers which Session that card is about.
@@ -222,17 +278,19 @@ window.__ModuleLoader__.load({
       const canNotify = typeof Notification !== 'undefined' && Notification.permission === 'granted'
       if (record.native !== true && canNotify) {
         try {
-          const notification = new Notification(title, {
-            body,
-            // One card per Session: a later completion in another Session must
-            // not replace the card that points at a different conversation.
-            tag: `dsh-task-notify:${sessionId.length === 0 ? 'any' : sessionId}`,
-          })
-          notification.onclick = () => {
+          // One card per Session: a later completion in another Session must
+          // not replace the card that points at a different conversation.
+          const tag = `dsh-task-notify:${sessionId.length === 0 ? 'any' : sessionId}`
+          const card = new Notification(title, { body, tag })
+          // Hold the card before handing it its click handler: a wrapper the
+          // page does not reference may be collected at any moment.
+          const release = retain(tag, card)
+          card.onclick = () => {
+            release()
             hooks.focusWindow()
             hooks.navigate(sessionId)
             try {
-              notification.close()
+              card.close()
             } catch {
               // Closing is a courtesy; the navigation already happened.
             }
@@ -254,6 +312,8 @@ window.__ModuleLoader__.load({
      * @param ctx - the Client plugin context.
      */
     function apply(ctx) {
+      // This page instance starts with no card of its own.
+      liveCards.clear()
       requestOnce()
       report()
 
@@ -365,6 +425,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    return { inject, apply, _internals: { compose, dict, sessionIdOf, present, openSession } }
+    return { inject, apply, _internals: { compose, dict, sessionIdOf, present, openSession, liveCards } }
   },
 })
