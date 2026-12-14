@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-plugin-panel-tight",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Compact three-column grid for the plugins page, so a long installed list fits on one screen.",
+  "description": "Tidy three-column tile grid for the plugins page: every plugin keeps its own bordered tile, so its switch always reads as belonging to it.",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
