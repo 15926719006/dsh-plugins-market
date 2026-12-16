@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+### 修复
+
+- 适配 DSH 0.3 的 WebServer 默认认证：`/access`、`/pair`、`/enter` 三个手机登录端点显式声明 `auth: 'anonymous'`，解决手机扫码后提示「未认证」（401）。
+- 登录入口改由 `webserver/entry-url` 事件向 Token 认证插件收集（`connection.authenticatedUrl` 已在 DSH 0.3 移除），旧版 DSH 保留回落；拿不到登录入口时给出明确的 503。
+- 桌面侧 `state` / `refresh` / `rotate` / `qr.svg` 端点继续走默认认证要求，并保留 loopback Host 校验。
+- 部署文档的配置示例同步 DSH 0.3：`cookieMaxAgeDays` 从 `connection` 行移到 `authentication-token` 行。
+
 ## 0.2.1
 
 ### 修复

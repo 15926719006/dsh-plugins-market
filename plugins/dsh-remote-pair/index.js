@@ -6,8 +6,8 @@
  * 1. 维护一个 6 位一次性配对码（默认 60 秒有效、最多试 5 次、用掉即作废）；
  * 2. 给桌面页面提供读状态、换新码、取二维码 SVG 三个**仅限本机**的接口；
  * 3. 给手机提供 `/plugins/remote-pair/pair?code=` 这个公开入口：校验通过后
- *    直接把手机 302 到 DSH 自己的 `authenticatedUrl()`，由 DSH 签发会话
- *    cookie。插件本身不碰签名密钥、不生成 cookie，所以 DSH 升级不会破坏它。
+ *    把手机 302 到 DSH 自己签发的登录入口，由 DSH 在根路径交换会话 cookie。
+ *    插件本身不碰签名密钥、不生成 cookie。
  *
  * 安全边界：桌面侧接口只认 loopback 的 Host。隧道转发过来的请求 Host 是
  * 公网域名，一旦命中这条判断就直接 403——否则任何扫到 8443 的人都能读到
@@ -228,6 +228,37 @@ export function apply(ctx, config = {}) {
     return true
   }
 
+  /**
+   * 让 DSH 的登录凭据提供方为公网入口签一条带 Token 的入口 URL。
+   *
+   * DSH 0.3 起 `connection.authenticatedUrl()` 被移除，启动 Token 改由
+   * `host-authentication-token` 通过 `webserver/entry-url` 事件贡献（WebApp
+   * 打印登录地址用的也是同一个事件）。这里主动触发一次收集，拿到 DSH 为
+   * 这个地址签出的入口；旧版本 DSH 再回落到 Connection 的方法。
+   * @returns {string} 带 Token 的入口 URL，拿不到时为空串
+   */
+  const loginUrl = () => {
+    const entries = []
+    if (typeof ctx.emit === 'function') {
+      try {
+        ctx.emit(ctx.webServer, 'webserver/entry-url', `${publicBaseUrl}/`, entries)
+      } catch {
+        // 旧版 DSH 没有这个事件，继续试下面的旧接口
+      }
+      for (const entry of entries) {
+        try {
+          if (new URL(entry.url).searchParams.has('token')) return entry.url
+        } catch {
+          // 忽略格式不对的入口
+        }
+      }
+    }
+    if (typeof ctx.connection?.authenticatedUrl === 'function') {
+      return ctx.connection.authenticatedUrl(`${publicBaseUrl}/`)
+    }
+    return ''
+  }
+
   // 让浏览器把这一页当成可安装的 Web App。DSH 自带的 manifest 已经声明了
   // display: standalone 与 192/512 图标，这里只补它缺的 iOS 标签，已有的不重复加。
   ctx.effect(
@@ -275,6 +306,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
+      // 手机在拿到 cookie 之前就要访问；安全由一次性 code / 长期 key 把关。
+      auth: 'anonymous',
       path: ACCESS_PATH,
       handler: (req, res) => {
         if (publicBaseUrl === '') {
@@ -292,10 +325,12 @@ export function apply(ctx, config = {}) {
           sendPage(res, 403, '链接无效', '这个长期链接已经换新了，回电脑上看当前那张二维码。')
           return
         }
-        res.writeHead(302, {
-          location: ctx.connection.authenticatedUrl(`${publicBaseUrl}/`),
-          'cache-control': 'no-store',
-        })
+        const target = loginUrl()
+        if (target === '') {
+          sendPage(res, 503, '登录入口暂不可用', '当前 DSH 没有可用的登录凭据提供方（authentication-token 未启用）。')
+          return
+        }
+        res.writeHead(302, { location: target, 'cache-control': 'no-store' })
         res.end()
       },
     }),
@@ -346,6 +381,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
+      // 手机浏览器直接打开的登录表单，必须免 cookie 可达。
+      auth: 'anonymous',
       path: ENTER_PATH,
       handler: (req, res) => {
         const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -376,6 +413,8 @@ background:#111;color:#eee;font:16px/1.6 -apple-system,BlinkMacSystemFont,'Segoe
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
+      // 手机在拿到 cookie 之前就要访问；安全由一次性 code 把关。
+      auth: 'anonymous',
       path: PAIR_PATH,
       handler: (req, res) => {
         if (publicBaseUrl === '') {
@@ -404,7 +443,11 @@ background:#111;color:#eee;font:16px/1.6 -apple-system,BlinkMacSystemFont,'Segoe
         // 一次性：成功即作废，避免链接被转发后重复使用
         state.code = ''
         state.expiresAt = 0
-        const target = ctx.connection.authenticatedUrl(`${publicBaseUrl}/`)
+        const target = loginUrl()
+        if (target === '') {
+          sendPage(res, 503, '登录入口暂不可用', '当前 DSH 没有可用的登录凭据提供方（authentication-token 未启用）。')
+          return
+        }
         res.writeHead(302, { location: target, 'cache-control': 'no-store' })
         res.end()
       },

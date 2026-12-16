@@ -15,7 +15,7 @@ DSH 的 Web 界面只监听本机 loopback，手机打不开。就算用隧道�
 这个插件把「手机怎么拿到登录态」这件事收进设置页：
 
 - 生成一条**长期访问链接**（带 key，存在 `$DSH_HOME/remote-pair/access.json`，权限 600）和对应二维码；
-- 任何浏览器打开这条链接 → 插件校验 key → 302 到 DSH 自己的 `authenticatedUrl()` → **由 DSH 签发会话 cookie**；
+- 任何浏览器打开这条链接 → 插件校验 key → 302 到 DSH 的登录入口（带启动 Token 的根地址）→ **由 DSH 签发会话 cookie**；
 - 插件不接触签名密钥、不生成 cookie，所以 DSH 升级不会让它失效；
 - 想作废就点「换一个新链接」，旧链接立刻失效（已登录的浏览器不受影响）。
 
@@ -119,7 +119,7 @@ localPort = 38471            # 与下一步固定的端口一致
 customDomains = ["dsh.example.com"]
 ```
 
-**6. DSH 侧三行配置**（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）
+**6. DSH 侧配置**（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`）
 
 ```yaml
 - id: webserver
@@ -128,10 +128,13 @@ customDomains = ["dsh.example.com"]
            compressionLevel: 1, compressionThresholdBytes: 1024}
 - id: connection
   name: "@deepseek-ai/dsh-client-connection"
-  config: {trustedHosts: ["dsh.example.com"], cookieMaxAgeDays: 3650}
+  config: {trustedHosts: ["dsh.example.com"]}
+- id: authentication-token
+  name: "@deepseek-ai/dsh-host-authentication-token"
+  config: {cookieMaxAgeDays: 3650}
 ```
 
-`port` 固定是因为 Desktop 默认 `--port 0` 随机分配，frpc 没法跟随；`trustedHosts` 让公网 authority 通过 Host/Origin 栅栏；`cookieMaxAgeDays` 默认只有 30 天。
+`port` 固定是因为 Desktop 默认 `--port 0` 随机分配，frpc 没法跟随；`trustedHosts` 让公网 authority 通过 Host/Origin 栅栏。`cookieMaxAgeDays` 自 DSH 0.3 起归 `authentication-token` 行（`connection` 上的同名项已不生效），默认只有 30 天。
 
 **7. 装插件并填地址**：设置 → 手机访问，把 `publicBaseUrl` 配成 `https://dsh.example.com:8443`。
 

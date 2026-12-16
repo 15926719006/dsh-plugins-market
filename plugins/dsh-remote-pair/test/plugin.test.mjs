@@ -9,8 +9,13 @@ process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'remote-pair-test-'))
 
 import { apply, isLoopbackHost } from '../index.js'
 
-/** Build a fake Host context: captures routes and effects. */
-function makeContext() {
+/**
+ * Build a fake Host context: captures routes and effects.
+ * `login: 'entry'`（默认）模拟 DSH ≥0.3 的 Token provider 在 entry-url 事件里
+ * 贡献带启动 Token 的入口；`login: 'legacy'` 模拟旧的 connection.authenticatedUrl；
+ * `login: 'none'` 两者都没有。
+ */
+function makeContext({ login = 'entry' } = {}) {
   const routes = new Map()
   const taps = []
   const effects = []
@@ -18,17 +23,12 @@ function makeContext() {
     webServer: {
       register(route) {
         assert.equal(routes.has(route.path), false, `duplicate route ${route.path}`)
-        routes.set(route.path, route.handler)
+        routes.set(route.path, route)
         return () => routes.delete(route.path)
       },
       tapIndex(transform) {
         taps.push(transform)
         return () => taps.splice(taps.indexOf(transform), 1)
-      },
-    },
-    connection: {
-      authenticatedUrl(baseUrl) {
-        return `${baseUrl.replace(/\/+$/u, '')}/?token=test-token`
       },
     },
     effect(factory) {
@@ -37,6 +37,19 @@ function makeContext() {
     logger() {
       return { info() {} }
     },
+  }
+  if (login === 'entry') {
+    ctx.emit = (subject, event, baseUrl, entries) => {
+      assert.equal(event, 'webserver/entry-url')
+      entries.push({ label: 'dsh web', url: `${String(baseUrl).replace(/\/+$/u, '')}/?token=test-token`, open: true })
+    }
+  }
+  if (login === 'legacy') {
+    ctx.connection = {
+      authenticatedUrl(baseUrl) {
+        return `${baseUrl.replace(/\/+$/u, '')}/?token=test-token`
+      },
+    }
   }
   return { ctx, routes, taps, effects }
 }
@@ -67,7 +80,7 @@ function makeResponse() {
 
 /** Call a captured route handler and return what it wrote. */
 async function call(routes, path, options) {
-  const handler = routes.get(path)
+  const handler = routes.get(path)?.handler
   assert.ok(handler, `route ${path} registered`)
   const res = makeResponse()
   await handler(makeRequest(options), res)
@@ -201,4 +214,59 @@ test('index taps add the iOS install tags exactly once', async () => {
   assert.match(out, /theme-color/u)
   // 已经注入过就不再重复
   assert.equal(taps[0](out), out)
+})
+
+test('只有三个手机登录端点 anonymous，桌面侧端点保持认证要求', () => {
+  const { ctx, routes } = makeContext()
+  apply(ctx, { publicBaseUrl: 'https://dsh.example.com:8443' })
+  const anonymous = [...routes]
+    .filter(([, route]) => route.auth === 'anonymous')
+    .map(([path]) => path)
+    .sort()
+  assert.deepEqual(anonymous, [
+    '/plugins/remote-pair/access',
+    '/plugins/remote-pair/enter',
+    '/plugins/remote-pair/pair',
+  ])
+  for (const path of ['/plugins/remote-pair/state', '/plugins/remote-pair/refresh', '/plugins/remote-pair/rotate', '/plugins/remote-pair/qr.svg']) {
+    assert.equal(routes.get(path)?.auth, undefined, `${path} 走 WebServer 默认的 required`)
+  }
+})
+
+test('login URL comes from the DSH Token entry-url listener', async () => {
+  const { ctx, routes } = makeContext()
+  const emitted = []
+  const original = ctx.emit
+  ctx.emit = (subject, event, baseUrl, entries) => {
+    emitted.push({ subject, baseUrl })
+    original(subject, event, baseUrl, entries)
+  }
+  apply(ctx, { publicBaseUrl: 'https://dsh.example.com:8443' })
+  const { code } = JSON.parse((await call(routes, '/plugins/remote-pair/state')).body)
+  const result = await call(routes, '/plugins/remote-pair/pair', { url: `/plugins/remote-pair/pair?code=${code}` })
+  assert.equal(result.status, 302)
+  assert.equal(result.headers.location, 'https://dsh.example.com:8443/?token=test-token')
+  assert.equal(emitted.length, 1)
+  assert.equal(emitted[0].subject, ctx.webServer)
+  assert.equal(emitted[0].baseUrl, 'https://dsh.example.com:8443/')
+})
+
+test('older DSH connection.authenticatedUrl still works as a fallback', async () => {
+  const { ctx, routes } = makeContext({ login: 'legacy' })
+  apply(ctx, { publicBaseUrl: 'https://dsh.example.com:8443' })
+  const { accessUrl } = JSON.parse((await call(routes, '/plugins/remote-pair/state')).body)
+  const query = accessUrl.slice(accessUrl.indexOf('?'))
+  const result = await call(routes, '/plugins/remote-pair/access', { url: `/plugins/remote-pair/access${query}` })
+  assert.equal(result.status, 302)
+  assert.equal(result.headers.location, 'https://dsh.example.com:8443/?token=test-token')
+})
+
+test('without any login provider the phone gets a clear 503 instead of a dead redirect', async () => {
+  const { ctx, routes } = makeContext({ login: 'none' })
+  apply(ctx, { publicBaseUrl: 'https://dsh.example.com:8443' })
+  const { accessUrl } = JSON.parse((await call(routes, '/plugins/remote-pair/state')).body)
+  const query = accessUrl.slice(accessUrl.indexOf('?'))
+  const result = await call(routes, '/plugins/remote-pair/access', { url: `/plugins/remote-pair/access${query}` })
+  assert.equal(result.status, 503)
+  assert.match(result.body, /登录入口暂不可用/u)
 })
