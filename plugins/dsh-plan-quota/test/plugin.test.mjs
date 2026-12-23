@@ -4,7 +4,7 @@
  * Run with `node --test test/plugin.test.mjs` (or bare `node --test`).
  */
 import assert from 'node:assert/strict'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -779,4 +779,50 @@ test('Chip 渲染零占位锚点，窄轨道回退内联紧凑样式', async () 
   assert.equal(railButtons.length, 1)
   assert.ok(railButtons[0].props.className.includes('pq-compact'))
   assert.notEqual(railButtons[0].props.style?.position, 'fixed')
+})
+
+test('插件 patch 插入独立 plan-quota 行，不覆盖其他行', async () => {
+  const patch = await readFile(join(PACKAGE_DIR, 'cordis.patch.yml'), 'utf8')
+  const ids = [...patch.matchAll(/^\s+-\s+id:\s*([^\s#]+)\s*$/gmu)].map((m) => m[1])
+  assert.deepEqual(ids, ['plan-quota'])
+})
+
+test('locale meta、plugins.json 与 README 结构一致', async () => {
+  const zh = JSON.parse(await readFile(join(PACKAGE_DIR, 'locale', 'zh.json'), 'utf8'))
+  const en = JSON.parse(await readFile(join(PACKAGE_DIR, 'locale', 'en.json'), 'utf8'))
+  assert.equal(zh.meta.title, '套餐额度')
+  assert.equal(en.meta.title, 'Plan Quota')
+  assert.equal(zh.meta.detail, undefined)
+  assert.equal(en.meta.detail, undefined)
+  assert.ok(zh.meta.description.includes('Kimi') && zh.meta.description.includes('OpenCode Go'))
+  assert.ok(zh.meta.description.length >= 40)
+  assert.ok(en.meta.description.includes('Kimi') && en.meta.description.includes('OpenCode Go'))
+
+  const marketRoot = resolve(PACKAGE_DIR, '..', '..')
+  const display = JSON.parse(await readFile(join(marketRoot, 'plugins.json'), 'utf8'))
+  const entry = display.plugins['dsh-plan-quota']
+  assert.ok(entry, 'plugins.json has dsh-plan-quota entry')
+  assert.equal(entry.title.zh, zh.meta.title)
+  assert.equal(entry.title.en, en.meta.title)
+  assert.equal(entry.description.zh, zh.meta.description)
+  assert.equal(entry.description.en, en.meta.description)
+  assert.ok(Object.prototype.hasOwnProperty.call(display.metadata.categories, entry.category))
+
+  const readme = await readFile(join(PACKAGE_DIR, 'README.md'), 'utf8')
+  assert.ok(readme.startsWith('# 套餐额度'))
+  const firstH2 = readme.match(/^## .+$/mu)
+  assert.equal(firstH2?.[0], '## 效果图')
+  for (const file of ['docs/preview.png', 'docs/preview-go.png', 'docs/preview-dark.png']) {
+    assert.ok(readme.includes(`](${file})`), `README references ${file}`)
+  }
+})
+
+test('icon.svg 为原创自包含矢量且体积受限', async () => {
+  const icon = await readFile(join(PACKAGE_DIR, 'icon.svg'), 'utf8')
+  assert.ok(icon.trimStart().startsWith('<svg'))
+  assert.ok(icon.includes('viewBox="0 0 36 36"'))
+  assert.ok(Buffer.byteLength(icon, 'utf8') < 32768)
+  for (const banned of ['<text', '<script', '<style', 'foreignObject', 'onload', '<image']) {
+    assert.ok(!icon.includes(banned), `icon must not contain ${banned}`)
+  }
 })

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" role="img" aria-label="Plan Quota">
+  <title>Plan Quota</title>
+  <!-- Original artwork: two concentric quota rings (two plans) with a genuinely hollow center. -->
+  <circle cx="18" cy="18" r="12.5" fill="none" stroke="#3B6FD4" stroke-opacity="0.18" stroke-width="3.6"/>
+  <circle cx="18" cy="18" r="12.5" fill="none" stroke="#3B6FD4" stroke-width="3.6" stroke-linecap="round"
+          stroke-dasharray="56.55 78.54" transform="rotate(-90 18 18)"/>
+  <circle cx="18" cy="18" r="6.2" fill="none" stroke="#D49332" stroke-opacity="0.2" stroke-width="3"/>
+  <circle cx="18" cy="18" r="6.2" fill="none" stroke="#D49332" stroke-width="3" stroke-linecap="round"
+          stroke-dasharray="21.43 38.96" transform="rotate(-60 18 18)"/>
+</svg>

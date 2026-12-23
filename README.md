@@ -19,6 +19,7 @@ https://15926719006.github.io/dsh-plugins-market/index.json
 | 置顶在最上（Pinned on Top） | 把置顶会话收拢到侧边栏最上方的「置顶」分区，并可一键归档某个工作区的全部会话 |
 | 任务完成通知（Task Notify） | 任务跑完、出错或被打断，或智能体停下来等你回答/审批时，弹一条 macOS 电脑通知 |
 | OpenCode Go 额度（OpenCode Go Quota） | 在侧栏底部显示 OpenCode Go 订阅剩余额度，点开查看滚动 / 每周 / 每月三个窗口 |
+| 套餐额度（Plan Quota） | 左下角账号信息右侧的一个额度徽章，弹层顶部 Tab 切换 OpenCode Go 与 Kimi；Kimi 含月度共享额度拆分与加油包余额 |
 | 插件导出（Plugin Export） | 把已安装的插件打包成一个可分享、可直接安装的 `.tgz`，并自动复制安装说明 |
 | 任务花费（Task Cost） | 按 **models.dev 价目**估算当前会话花费，规则与「上下文」插件一致（仅 DeepSeek 官方高峰 2 倍）；输入框下方显示会话累计，每条回复底部显示本轮金额 |
 | 单轮耗时（Turn Duration） | 在每条助手回复底部显示这一轮从开始到结束用了多久（含模型思考与工具调用），悬停可看起止时间；历史会话同样生效 |

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plan Quota",
+    "description": "A quota chip to the right of your account row at the sidebar foot, opening a popover with top tabs for OpenCode Go and Kimi. Kimi shows the 5-hour rolling window, weekly window when served, monthly shared pool (with Code share breakdown) and extra-usage wallet balance. The chip follows the active tab, remembers your last tab and keeps API keys in the Host process. If the legacy OpenCode Go Quota plugin is also enabled, its separate Go chip stays above the account row; disable the legacy one on the Plugins page to avoid a duplicate."
+  }
+}
