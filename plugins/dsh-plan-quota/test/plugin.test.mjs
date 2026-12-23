@@ -478,7 +478,7 @@ function makeStubReact() {
   }
 }
 
-async function loadClientModule() {
+async function loadClientModule(options = {}) {
   let definition
   globalThis.window = {
     __ModuleLoader__: {
@@ -497,7 +497,7 @@ async function loadClientModule() {
   await import(`${pathToFileURL(url).href}?test=${clientLoadSeq}`)
   assert.ok(definition !== undefined, 'client.js must call window.__ModuleLoader__.load')
   assert.equal(definition.id, '@local/dsh-plan-quota')
-  const React = makeStubReact()
+  const React = { ...makeStubReact(), ...(options.reactOverrides || {}) }
   return definition.factory((id) => {
     assert.equal(id, 'react', 'Client half must only require react')
     return React
@@ -779,6 +779,132 @@ test('Chip 渲染零占位锚点，窄轨道回退内联紧凑样式', async () 
   assert.equal(railButtons.length, 1)
   assert.ok(railButtons[0].props.className.includes('pq-compact'))
   assert.notEqual(railButtons[0].props.style?.position, 'fixed')
+})
+
+test('宽屏首帧徽章即 fixed 隐藏不撑高文档流，锚点满宽零高度不自拉伸', async () => {
+  const module = await loadClientModule()
+  const { registrations } = registerClientApply(module)
+  const Chip = registrations[0].component
+  const wideTree = Chip({ wide: true })
+  const els = collectElements(wideTree)
+  const anchor = els.find((e) => e.type === 'span' && String(e.props.className).includes('pq-anchor'))
+  assert.ok(anchor, 'anchor exists')
+  assert.equal(anchor.props.style?.width, '100%', 'anchor spans full container width so rect.right is container right')
+  assert.equal(anchor.props.style?.height, 0, 'anchor has zero height')
+  assert.equal(anchor.props.style?.alignSelf, 'flex-start', 'anchor must not stretch when a sibling grows')
+
+  const chipBtn = els.find((e) => e.type === 'button' && String(e.props.className).includes('pq-chip'))
+  assert.equal(chipBtn.props.style?.position, 'fixed', 'chip is fixed from the very first render (never enters flow)')
+  assert.equal(chipBtn.props.style?.visibility, 'hidden', 'hidden until measured placement lands')
+})
+
+test('computePlacements 宽屏给徽章与弹层坐标，窄轨道徽章内联且弹层贴流内徽章上方', async () => {
+  const { _internals } = await loadClientModule()
+  const wide = _internals.computePlacements({ left: 8, right: 272, top: 842, bottom: 842 }, 1440, 900, false)
+  assert.deepEqual(wide, {
+    chip: { top: 856, right: 1178 },
+    panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 },
+  })
+  const rail = _internals.computePlacements({ left: 8, right: 52, top: 818, bottom: 818 }, 1440, 900, true)
+  assert.equal(rail.chip, null)
+  assert.equal(rail.panel.bottom, 86, 'panel bottom edge at 900 - 86 = 814, 4px above inline chip top 818')
+  assert.equal(rail.panel.left, 8)
+})
+
+test('samePlacement 只在两组几何数值完全一致时为真，避免稳定采样反复重渲染', async () => {
+  const { _internals } = await loadClientModule()
+  const a = {
+    chip: { top: 856, right: 1178 },
+    panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 },
+  }
+  assert.equal(_internals.samePlacement(null, null), true)
+  assert.equal(_internals.samePlacement(null, a), false)
+  assert.equal(_internals.samePlacement(a, { chip: { top: 856, right: 1178 }, panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 } }), true)
+  assert.equal(_internals.samePlacement(a, { ...a, chip: { top: 868, right: 1178 } }), false)
+  assert.equal(_internals.samePlacement(a, { ...a, chip: null }), false)
+  assert.equal(_internals.samePlacement(a, { ...a, panel: { ...a.panel, width: 280 } }), false)
+})
+
+test('窄轨道残留 placement.chip 为 null 时切回宽屏渲染不抛错且先隐藏待重测', async () => {
+  let callIdx = 0
+  const stalePlacement = { chip: null, panel: { left: 8, bottom: 86, width: 300, maxHeight: 800 } }
+  const module = await loadClientModule({
+    reactOverrides: {
+      useState: (init) => {
+        const idx = callIdx++
+        callIdx = idx + 1
+        if (idx === 3) return [stalePlacement, () => {}]
+        return [typeof init === 'function' ? init() : init, () => {}]
+      },
+    },
+  })
+  const { registrations } = registerClientApply(module)
+  const Chip = registrations[0].component
+  let tree
+  assert.doesNotThrow(() => {
+    callIdx = 0
+    tree = Chip({ wide: true })
+  })
+  const chipBtn = collectElements(tree).find((e) => e.type === 'button' && String(e.props.className).includes('pq-chip'))
+  assert.ok(chipBtn, 'chip button rendered')
+  assert.equal(chipBtn.props.style?.visibility, 'hidden', 'waits for fresh wide placement before showing')
+})
+
+test('窄轨道下锚点占宽为 0 不抢紧凑圆环的 flex 宽度', async () => {
+  const module = await loadClientModule()
+  const { registrations } = registerClientApply(module)
+  const Chip = registrations[0].component
+  const railTree = Chip({ wide: false })
+  const anchor = collectElements(railTree).find((e) => e.type === 'span' && String(e.props.className).includes('pq-anchor'))
+  assert.ok(anchor, 'anchor still rendered for panel measurement')
+  assert.equal(anchor.props.style?.width, 0, 'anchor width 0 in rail')
+  assert.equal(anchor.props.style?.flex, '0 0 0px', 'anchor consumes zero flex space in width:auto rail footerActions')
+})
+
+test('UX 必修1：chipTooltip 说明 5h 数字与各窗口剩余及非健康色圆环口径，月度名称与面板一致', async () => {
+  const { _internals } = await loadClientModule()
+  const t = (key, params) => _internals.translate(_internals.dictOf('zh'), key, params)
+  const goTip = _internals.chipTooltip(
+    {
+      rolling: { remainingPercent: 100, resetsAt: null },
+      weekly: { remainingPercent: 97 },
+      monthly: { remainingPercent: 7 },
+    },
+    'go',
+    t,
+    'zh',
+    { now: 1700000000000 },
+  )
+  assert.equal(goTip, 'OpenCode Go · 5 小时剩 100% · 每周剩 97% · 每月剩 7% · 圆环按最紧窗口标色')
+
+  const kimiOkTip = _internals.chipTooltip(
+    {
+      rolling: { remainingPercent: 98.84, resetsAt: null },
+      monthly: { remainingPercent: 80 },
+    },
+    'kimi',
+    t,
+    'zh',
+  )
+  assert.equal(kimiOkTip, 'Kimi · 5 小时剩 99% · 月度共享剩 80%')
+
+  const staleTip = _internals.chipTooltip(
+    { rolling: { remainingPercent: 72, resetsAt: null } },
+    'kimi',
+    t,
+    'zh',
+    { stale: true, fetchedAt: 1700000000000 },
+  )
+  assert.match(staleTip, /更新于 \d{2}:\d{2}/)
+  assert.ok(staleTip.endsWith('额度读取失败'))
+
+  assert.equal(_internals.chipTooltip(null, 'kimi', t, 'zh'), 'Kimi 额度')
+})
+
+test('UX 必修2：脚注轮询文案同时说明打开与关闭时的真实间隔', async () => {
+  const { _internals } = await loadClientModule()
+  assert.equal(_internals.dictOf('zh')['panel.auto'], '打开 60 秒 · 关闭 5 分钟刷新')
+  assert.equal(_internals.dictOf('en')['panel.auto'], '60s open · 5m closed')
 })
 
 test('插件 patch 插入独立 plan-quota 行，不覆盖其他行', async () => {

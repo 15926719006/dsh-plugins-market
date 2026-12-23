@@ -35,12 +35,14 @@ window.__ModuleLoader__.load({
       'tab.kimi': 'Kimi',
       'chip.label.go': 'Go',
       'chip.label.kimi': 'Kimi',
-      'chip.title': '{plan} · 5 小时剩 {remaining}%',
       'chip.unknown': '{plan} 额度',
       'chip.reset': '{time} 刷新',
       'chip.resetSoon': '即将刷新',
-      'chip.monthly.kimi': '月度共享剩 {value}%',
-      'chip.monthly.go': '月度剩 {value}%',
+      'chip.tip.rolling': '5 小时剩 {value}%',
+      'chip.tip.weekly': '每周剩 {value}%',
+      'chip.tip.monthly.kimi': '月度共享剩 {value}%',
+      'chip.tip.monthly.go': '每月剩 {value}%',
+      'chip.tip.ringRule': '圆环按最紧窗口标色',
       'panel.title': '套餐额度',
       'panel.refresh': '刷新',
       'panel.close': '关闭',
@@ -50,7 +52,7 @@ window.__ModuleLoader__.load({
       'panel.errorHint.kimi': '请确认凭据 KIMI_API_KEY 可用',
       'panel.retry': '重试',
       'panel.updated': '更新于 {time}',
-      'panel.auto': '每 60 秒自动刷新',
+      'panel.auto': '打开 60 秒 · 关闭 5 分钟刷新',
       'panel.stale': '刷新失败，显示上次结果',
       'window.rolling': '滚动（5 小时）',
       'window.weekly': '每周',
@@ -74,12 +76,14 @@ window.__ModuleLoader__.load({
       'tab.kimi': 'Kimi',
       'chip.label.go': 'Go',
       'chip.label.kimi': 'Kimi',
-      'chip.title': '{plan} · 5h {remaining}% left',
       'chip.unknown': '{plan} quota',
       'chip.reset': 'resets {time}',
       'chip.resetSoon': 'resets soon',
-      'chip.monthly.kimi': 'monthly shared {value}% left',
-      'chip.monthly.go': 'monthly {value}% left',
+      'chip.tip.rolling': '5h {value}% left',
+      'chip.tip.weekly': 'weekly {value}% left',
+      'chip.tip.monthly.kimi': 'monthly shared {value}% left',
+      'chip.tip.monthly.go': 'monthly {value}% left',
+      'chip.tip.ringRule': 'ring colored by tightest window',
       'panel.title': 'Plan quota',
       'panel.refresh': 'Refresh',
       'panel.close': 'Close',
@@ -89,7 +93,7 @@ window.__ModuleLoader__.load({
       'panel.errorHint.kimi': 'Check that the KIMI_API_KEY credential is available',
       'panel.retry': 'Retry',
       'panel.updated': 'Updated {time}',
-      'panel.auto': 'Refreshes every 60s',
+      'panel.auto': '60s open · 5m closed',
       'panel.stale': 'Refresh failed; showing the last result',
       'window.rolling': 'Rolling (5h)',
       'window.weekly': 'Weekly',
@@ -178,6 +182,55 @@ window.__ModuleLoader__.load({
 
     function patchPlanState(byPlan, plan, patch) {
       return { ...byPlan, [plan]: { ...byPlan[plan], ...patch } }
+    }
+
+    function chipTooltip(windows, plan, t, localeId, options = {}) {
+      const planName = t(`tab.${plan}`)
+      const opts = options || {}
+      if (windows === null || typeof windows !== 'object') {
+        return t('chip.unknown', { plan: planName }) + (opts.stale ? ` · ${t('panel.error')}` : '')
+      }
+      const segs = [planName]
+      let count = 0
+      const remOf = (entry) =>
+        entry !== null && typeof entry === 'object' && finiteOrNull(entry.remainingPercent) !== null
+          ? Math.round(clampPercent(entry.remainingPercent))
+          : null
+      const rollRem = remOf(windows.rolling)
+      if (rollRem !== null) {
+        segs.push(t('chip.tip.rolling', { value: rollRem }))
+        count += 1
+      }
+      const weekRem = remOf(windows.weekly)
+      if (weekRem !== null) {
+        segs.push(t('chip.tip.weekly', { value: weekRem }))
+        count += 1
+      }
+      const monthRem = remOf(windows.monthly)
+      if (monthRem !== null) {
+        segs.push(t(plan === 'kimi' ? 'chip.tip.monthly.kimi' : 'chip.tip.monthly.go', { value: monthRem }))
+        count += 1
+      }
+      if (count === 0) return t('chip.unknown', { plan: planName }) + (opts.stale ? ` · ${t('panel.error')}` : '')
+
+      if (summarizePlan(windows).severity !== 'ok') segs.push(t('chip.tip.ringRule'))
+
+      const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now()
+      const resetIso = windows.rolling && typeof windows.rolling.resetsAt === 'string' ? windows.rolling.resetsAt : null
+      const resetAt = resetIso === null ? Number.NaN : Date.parse(resetIso)
+      if (Number.isFinite(resetAt) && resetAt <= now) {
+        segs.push(t('chip.resetSoon'))
+      } else {
+        const clock = formatResetClock(resetIso, localeId, now)
+        if (clock !== null) segs.push(t('chip.reset', { time: clock }))
+      }
+      if (opts.stale) {
+        if (typeof opts.fetchedAt === 'number' && Number.isFinite(opts.fetchedAt)) {
+          segs.push(t('panel.updated', { time: formatTime(opts.fetchedAt) }))
+        }
+        segs.push(t('panel.error'))
+      }
+      return segs.join(' · ')
     }
 
     function formatResetClock(iso, localeId, now) {
@@ -333,6 +386,37 @@ window.__ModuleLoader__.load({
         width,
         maxHeight: Math.max(120, Math.min(chipTop - 16, viewportHeight - 24)),
       }
+    }
+
+    function computePlacements(anchorRect, viewportWidth, viewportHeight, narrow) {
+      if (narrow) {
+        return {
+          chip: null,
+          panel: computePanelPlacement(anchorRect, anchorRect.top, viewportWidth, viewportHeight),
+        }
+      }
+      const chip = computeChipPlacement(anchorRect, viewportWidth)
+      return {
+        chip,
+        panel: computePanelPlacement(anchorRect, chip.top, viewportWidth, viewportHeight),
+      }
+    }
+
+    function samePlacement(a, b) {
+      if (a === b) return true
+      if (a === null || b === null || a === undefined || b === undefined) return false
+      const chipEqual =
+        a.chip === null || b.chip === null
+          ? a.chip === b.chip
+          : a.chip.top === b.chip.top && a.chip.right === b.chip.right
+      if (!chipEqual) return false
+      if (a.panel === null || b.panel === null) return a.panel === b.panel
+      return (
+        a.panel.left === b.panel.left &&
+        a.panel.bottom === b.panel.bottom &&
+        a.panel.width === b.panel.width &&
+        a.panel.maxHeight === b.panel.maxHeight
+      )
     }
 
     function buildRowElements(models, t) {
@@ -524,6 +608,7 @@ window.__ModuleLoader__.load({
         const panelRef = React.useRef(null)
         const busyRef = React.useRef({ go: false, kimi: false })
         const tabRefs = React.useRef({})
+        const narrow = props.wide === false
 
         const load = React.useCallback((targetPlan) => {
           if (!Object.prototype.hasOwnProperty.call(ENDPOINTS, targetPlan)) return
@@ -558,12 +643,9 @@ window.__ModuleLoader__.load({
           const rect = anchor.getBoundingClientRect()
           const vw = window.innerWidth
           const vh = window.innerHeight
-          const chipPlacement = computeChipPlacement(rect, vw)
-          setPlacement({
-            chip: chipPlacement,
-            panel: computePanelPlacement(rect, chipPlacement.top, vw, vh),
-          })
-        }, [])
+          const next = computePlacements(rect, vw, vh, narrow)
+          setPlacement((prev) => (samePlacement(prev, next) ? prev : next))
+        }, [narrow])
 
         React.useEffect(() => {
           load('go')
@@ -578,20 +660,57 @@ window.__ModuleLoader__.load({
           return () => window.clearInterval(id)
         }, [open, load])
 
-        React.useEffect(() => {
+        React.useLayoutEffect(() => {
+          // Initial shell entry transitions can move `footArea` by a few px
+          // after first paint without firing resize. Track our own anchor on
+          // rAF for a bounded window (~3s), and restart on later layout
+          // transitions / ancestor resizes. `place` bails out via samePlacement
+          // so still frames never re-render.
+          let rafId = null
+          let frames = 0
+          const tick = () => {
+            rafId = null
+            place()
+            frames += 1
+            if (frames < 180) rafId = window.requestAnimationFrame(tick)
+          }
+          const startSettle = () => {
+            if (rafId !== null) window.cancelAnimationFrame(rafId)
+            frames = 0
+            rafId = window.requestAnimationFrame(tick)
+          }
           place()
-          const onReposition = () => place()
+          startSettle()
+          const onReposition = () => startSettle()
+          const onTransitionEnd = (event) => {
+            if (panelRef.current !== null && panelRef.current.contains(event.target)) return
+            startSettle()
+          }
           window.addEventListener('resize', onReposition)
           window.addEventListener('scroll', onReposition, true)
+          window.addEventListener('transitionend', onTransitionEnd, true)
+          window.addEventListener('animationend', onTransitionEnd, true)
+          let observer = null
+          if (typeof window.ResizeObserver === 'function' && anchorRef.current !== null && anchorRef.current.parentElement !== null) {
+            observer = new window.ResizeObserver(onReposition)
+            observer.observe(anchorRef.current.parentElement)
+          }
           return () => {
+            if (rafId !== null) window.cancelAnimationFrame(rafId)
+            if (observer !== null) observer.disconnect()
             window.removeEventListener('resize', onReposition)
             window.removeEventListener('scroll', onReposition, true)
+            window.removeEventListener('transitionend', onTransitionEnd, true)
+            window.removeEventListener('animationend', onTransitionEnd, true)
           }
-        }, [place, plan])
+        }, [place])
+
+        React.useLayoutEffect(() => {
+          if (open) place()
+        }, [open, place])
 
         React.useEffect(() => {
           if (!open) return undefined
-          place()
           const onKeyDown = (event) => {
             if (event.key === 'Escape') setOpen(false)
           }
@@ -628,28 +747,13 @@ window.__ModuleLoader__.load({
         const data = slice.data
         const windows = data !== null && data.windows !== undefined && data.windows !== null ? data.windows : null
         const summary = summarizePlan(windows)
-        const narrow = props.wide === false
         const stale = slice.phase === 'error'
         const now = Date.now()
-        const resetAt = summary.resetsAt === null ? Number.NaN : Date.parse(summary.resetsAt)
-        const resetDue = Number.isFinite(resetAt) && resetAt <= now
-        const resetClock = resetDue ? null : formatResetClock(summary.resetsAt, localeId, now)
-        const resetText = resetDue
-          ? t('chip.resetSoon')
-          : resetClock === null
-            ? null
-            : t('chip.reset', { time: resetClock })
-
-        const planName = t(`tab.${plan}`)
-        let chipTitle =
-          summary.remaining === null
-            ? t('chip.unknown', { plan: planName })
-            : t('chip.title', { plan: planName, remaining: summary.remaining })
-        if (resetText !== null) chipTitle += ` · ${resetText}`
-        if (summary.monthlyRemaining !== null) {
-          chipTitle += ` · ${t(`chip.monthly.${plan}`, { value: summary.monthlyRemaining })}`
-        }
-        if (stale) chipTitle += ` · ${t('panel.error')}`
+        const chipTitle = chipTooltip(windows, plan, t, localeId, {
+          now,
+          stale,
+          fetchedAt: data === null ? undefined : data.fetchedAt,
+        })
 
         const chipText = narrow
           ? null
@@ -693,9 +797,10 @@ window.__ModuleLoader__.load({
           }),
         )
 
-        const chipStyle =
-          narrow || placement === null
-            ? undefined
+        const chipStyle = narrow
+          ? undefined
+          : placement === null || placement.chip === null
+            ? { position: 'fixed', top: '0px', right: '8px', visibility: 'hidden' }
             : { position: 'fixed', top: `${placement.chip.top}px`, right: `${placement.chip.right}px` }
 
         const chip = h(
@@ -704,7 +809,7 @@ window.__ModuleLoader__.load({
             key: 'chip',
             ref: buttonRef,
             type: 'button',
-            className: `pq-chip pq-${summary.severity}${narrow ? ' pq-compact' : ''}${!narrow && placement !== null ? ' pq-fixed' : ''}`,
+            className: `pq-chip pq-${summary.severity}${narrow ? ' pq-compact' : ' pq-fixed'}`,
             style: chipStyle,
             title: chipTitle,
             'aria-label': chipTitle,
@@ -754,7 +859,15 @@ window.__ModuleLoader__.load({
           React.Fragment,
           null,
           h('style', { key: 'css' }, CSS),
-          h('span', { key: 'anchor', ref: anchorRef, className: 'pq-anchor', 'aria-hidden': 'true' }),
+          h('span', {
+            key: 'anchor',
+            ref: anchorRef,
+            className: 'pq-anchor',
+            style: narrow
+              ? { display: 'block', width: 0, height: 0, minHeight: 0, flex: '0 0 0px', alignSelf: 'flex-start', pointerEvents: 'none' }
+              : { display: 'block', width: '100%', height: 0, minHeight: 0, flex: '0 0 auto', alignSelf: 'flex-start', pointerEvents: 'none' },
+            'aria-hidden': 'true',
+          }),
           chip,
           panel,
         )
@@ -762,7 +875,6 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-.pq-anchor{flex:0 0 0px;width:0;min-height:0;align-self:stretch;pointer-events:none}
 .pq-chip{box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;height:24px;max-width:128px;padding:0 8px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .15s}
 .pq-chip:hover{background-color:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .pq-chip:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}
@@ -807,6 +919,7 @@ window.__ModuleLoader__.load({
 .pq-retry{margin-top:10px;display:inline-flex;align-items:center;height:28px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3,rgba(0,0,0,.12));border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
 .pq-retry:hover{background-color:var(--dsw-alias-interactive-bg-hover)}
 .pq-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 4px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:15px}
+.pq-foot span{white-space:nowrap}
 `
 
     const inject = ['slots', 'locale']
@@ -838,6 +951,7 @@ window.__ModuleLoader__.load({
         translate,
         severityOf,
         summarizePlan,
+        chipTooltip,
         patchPlanState,
         rowModels,
         extraUsageModel,
@@ -848,6 +962,8 @@ window.__ModuleLoader__.load({
         writeStoredPlan,
         computeChipPlacement,
         computePanelPlacement,
+        computePlacements,
+        samePlacement,
         buildRowElements,
         buildBody,
         buildPanel,
