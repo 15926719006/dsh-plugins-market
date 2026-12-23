@@ -1,0 +1,6 @@
+# Bundle patch: one Host row resolving the OpenCode Go and Kimi credentials
+# and serving the read-only /plugins/plan-quota/* routes, plus the browser
+# half declared through package.json's dsh.client section.
+- insert:
+    - id: plan-quota
+      name: '@local/dsh-plan-quota'
