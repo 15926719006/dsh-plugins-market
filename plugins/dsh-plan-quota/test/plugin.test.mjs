@@ -454,3 +454,329 @@ test('包清单符合市场与本机规格', async () => {
   assert.ok(patch.includes('id: plan-quota'))
   assert.ok(patch.includes("name: '@local/dsh-plan-quota'"))
 })
+
+// ---------------------------------------------------------------------------
+// Client half tests (loaded against stub module loader and stub React)
+// ---------------------------------------------------------------------------
+
+let clientLoadSeq = 0
+
+function makeStubReact() {
+  return {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: { ...(props || {}), children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) },
+    }),
+    Fragment: Symbol('Fragment'),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useRef: (v) => ({ current: v }),
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useSyncExternalStore: () => 'zh',
+  }
+}
+
+async function loadClientModule() {
+  let definition
+  globalThis.window = {
+    __ModuleLoader__: {
+      load(candidate) {
+        definition = candidate
+      },
+    },
+    localStorage: {
+      getItem: () => null,
+      setItem: () => {},
+    },
+  }
+  clientLoadSeq += 1
+  const url = join(PACKAGE_DIR, 'client.js')
+  const { pathToFileURL } = await import('node:url')
+  await import(`${pathToFileURL(url).href}?test=${clientLoadSeq}`)
+  assert.ok(definition !== undefined, 'client.js must call window.__ModuleLoader__.load')
+  assert.equal(definition.id, '@local/dsh-plan-quota')
+  const React = makeStubReact()
+  return definition.factory((id) => {
+    assert.equal(id, 'react', 'Client half must only require react')
+    return React
+  })
+}
+
+function collectElements(node, out = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, out)
+    return out
+  }
+  out.push(node)
+  if (node.props && Array.isArray(node.props.children)) {
+    for (const child of node.props.children) collectElements(child, out)
+  }
+  return out
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || node === false) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return textOf(node.props?.children)
+}
+
+test('存储异常安全回退并可读写往返', async () => {
+  const { _internals } = await loadClientModule()
+  assert.equal(_internals.readStoredPlan(undefined), 'kimi')
+  assert.equal(_internals.readStoredPlan({ getItem: () => { throw new Error('denied') } }), 'kimi')
+  assert.equal(_internals.readStoredPlan({ getItem: () => 'bogus' }), 'kimi')
+  assert.equal(_internals.readStoredPlan({ getItem: () => null }), 'kimi')
+  assert.equal(_internals.readStoredPlan({ getItem: () => 'go' }), 'go')
+  assert.doesNotThrow(() => _internals.writeStoredPlan({ setItem: () => { throw new Error('quota') } }, 'go'))
+  assert.doesNotThrow(() => _internals.writeStoredPlan(undefined, 'go'))
+
+  const data = new Map()
+  const mem = { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => data.set(k, v) }
+  _internals.writeStoredPlan(mem, 'go')
+  assert.equal(_internals.readStoredPlan(mem), 'go')
+  _internals.writeStoredPlan(mem, 'kimi')
+  assert.equal(_internals.readStoredPlan(mem), 'kimi')
+})
+
+test('summarizePlan 数字取滚动窗、颜色取最紧窗口', async () => {
+  const { _internals } = await loadClientModule()
+  assert.deepEqual(
+    _internals.summarizePlan({
+      rolling: { remainingPercent: 98.84, resetsAt: '2026-12-23T09:17:35Z' },
+      monthly: { remainingPercent: 17.44 },
+    }),
+    { remaining: 99, severity: 'warn', resetsAt: '2026-12-23T09:17:35Z', monthlyRemaining: 17 },
+  )
+  const low = _internals.summarizePlan({ rolling: { remainingPercent: 5 }, monthly: { remainingPercent: 50 } })
+  assert.equal(low.remaining, 5)
+  assert.equal(low.severity, 'error')
+  const fallback = _internals.summarizePlan({ weekly: { remainingPercent: 42, resetsAt: 'iso' } })
+  assert.equal(fallback.remaining, 42)
+  assert.equal(fallback.resetsAt, 'iso')
+  assert.deepEqual(_internals.summarizePlan(null), {
+    remaining: null,
+    severity: 'idle',
+    resetsAt: null,
+    monthlyRemaining: null,
+  })
+  assert.equal(_internals.severityOf(9.9), 'error')
+  assert.equal(_internals.severityOf(10), 'warn')
+  assert.equal(_internals.severityOf(30), 'ok')
+  assert.equal(_internals.severityOf(null), 'idle')
+})
+
+test('rowModels 跳过缺席窗口且不编造拆分', async () => {
+  const { _internals } = await loadClientModule()
+  const t = (key, params) => _internals.translate(_internals.dictOf('zh'), key, params)
+  const kimiWindows = {
+    rolling: { key: 'rolling', usedPercent: 1.16, remainingPercent: 98.84, resetsAt: null },
+    monthly: {
+      key: 'monthly',
+      usedPercent: 82.56,
+      remainingPercent: 17.44,
+      resetsAt: null,
+      codeSharePercent: 8.27,
+      otherSharePercent: 74.29,
+    },
+  }
+  const rows = _internals.rowModels('kimi', kimiWindows, t, 'zh')
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows.map((r) => r.label), ['滚动（5 小时）', '月度共享额度'])
+  assert.equal(rows[0].remainingText, '剩余 99%')
+  assert.equal(rows[0].usedText, '已用 1.2%')
+  assert.equal(rows[1].breakdownText, 'Code 占 8.3% · 其他功能 74.3%')
+  assert.equal(rows[1].bucket, 'warn')
+  assert.equal(rows[0].bucket, 'ok')
+
+  const noBreakdown = _internals.rowModels(
+    'kimi',
+    { monthly: { key: 'monthly', usedPercent: 10, remainingPercent: 90, resetsAt: null } },
+    t,
+    'zh',
+  )
+  assert.equal(noBreakdown.length, 1)
+  assert.equal(noBreakdown[0].breakdownText, null)
+
+  const codeOnly = _internals.rowModels(
+    'kimi',
+    { monthly: { key: 'monthly', usedPercent: 20, remainingPercent: 80, resetsAt: null, codeOnly: true } },
+    t,
+    'zh',
+  )
+  assert.equal(codeOnly[0].label, '每月（Code）')
+  assert.equal(codeOnly[0].breakdownText, null)
+
+  const goRows = _internals.rowModels(
+    'go',
+    {
+      rolling: { key: 'rolling', usedPercent: 2, remainingPercent: 98 },
+      weekly: { key: 'weekly', usedPercent: 1, remainingPercent: 99 },
+      monthly: { key: 'monthly', usedPercent: 15, remainingPercent: 85 },
+    },
+    t,
+    'zh',
+  )
+  assert.deepEqual(goRows.map((r) => r.label), ['滚动（5 小时）', '每周', '每月'])
+  assert.equal(goRows[0].usedText, '已用 2%')
+  assert.deepEqual(_internals.rowModels('kimi', null, t, 'zh'), [])
+})
+
+test('每个 Tab 独立维护 loading/error/data 状态（patchPlanState）', async () => {
+  const { _internals } = await loadClientModule()
+  const kimiData = { ok: true, windows: {} }
+  const prev = {
+    go: { phase: 'ready', data: { ok: true }, refreshing: false },
+    kimi: { phase: 'ready', data: kimiData, refreshing: false },
+  }
+  const next = _internals.patchPlanState(prev, 'go', { phase: 'error', data: null, refreshing: false })
+  assert.notEqual(next, prev)
+  assert.equal(next.go.phase, 'error')
+  assert.equal(next.go.data, null)
+  assert.equal(next.kimi, prev.kimi)
+  assert.equal(next.kimi.data, kimiData)
+})
+
+test('extraUsageModel 与 formatMoney 展示余额、总额和开关状态', async () => {
+  const { _internals } = await loadClientModule()
+  const t = (key, params) => _internals.translate(_internals.dictOf('zh'), key, params)
+  const model = _internals.extraUsageModel(
+    { active: true, balanceCents: 4421, totalCents: 20000, currency: 'CNY' },
+    t,
+    'zh',
+  )
+  assert.ok(model.label.includes('加油包'))
+  assert.ok(model.label.includes('已开启'))
+  assert.match(model.balanceText, /44\.21/)
+  assert.match(model.subText, /200\.00/)
+  assert.ok(_internals.extraUsageModel({ active: false, balanceCents: 0, totalCents: 0, currency: 'CNY' }, t, 'zh').label.includes('未开启'))
+  assert.equal(_internals.extraUsageModel(null, t, 'zh'), null)
+  assert.match(_internals.formatMoney(4421, 'CNY', 'zh'), /44\.21/)
+  assert.match(_internals.formatMoney(4421, 'CNY', 'en'), /44\.21/)
+})
+
+test('computeChipPlacement 与弹层位置夹在视口内', async () => {
+  const { _internals } = await loadClientModule()
+  assert.deepEqual(_internals.computeChipPlacement({ bottom: 842, right: 272, left: 8 }, 1440), {
+    top: 856,
+    right: 1178,
+  })
+  const panel = _internals.computePanelPlacement({ left: 8 }, 856, 1440, 900)
+  assert.deepEqual(panel, { left: 8, bottom: 48, width: 300, maxHeight: 840 })
+  for (const vw of [280, 200]) {
+    const narrow = _internals.computePanelPlacement({ left: 8 }, 300, vw, 600)
+    assert.ok(narrow.left >= 0)
+    assert.ok(narrow.left + narrow.width <= vw, `panel fits viewport ${vw}`)
+  }
+})
+
+test('中英文字典键一致且 translate 插值正确', async () => {
+  const { _internals } = await loadClientModule()
+  const zh = _internals.dictOf('zh')
+  const en = _internals.dictOf('en')
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort())
+  assert.equal(_internals.translate(zh, 'window.remaining', { value: 17 }), '剩余 17%')
+  assert.equal(_internals.translate(en, 'window.remaining', { value: 12 }), '12% left')
+  assert.equal(_internals.translate(zh, 'missing.key'), 'missing.key')
+})
+
+function registerClientApply(module) {
+  const localeRegs = []
+  const slotInjections = []
+  const registrations = []
+  const ctx = {
+    effect: (factory) => factory(),
+    locale: {
+      register: (ns, dicts) => {
+        localeRegs.push({ ns, dicts })
+        return () => {}
+      },
+      getSnapshot: () => ({ active: 'zh', locales: [], revision: 0 }),
+      subscribe: () => () => {},
+    },
+    slots: {
+      inject: (key, callback) => {
+        slotInjections.push(key)
+        return callback()
+      },
+      register: (options, component) => {
+        registrations.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  module.apply(ctx)
+  return { localeRegs, slotInjections, registrations }
+}
+
+test('Client apply 注册 locale 与 sidebar.footer.action', async () => {
+  const module = await loadClientModule()
+  assert.deepEqual(module.inject, ['slots', 'locale'])
+  const { localeRegs, slotInjections, registrations } = registerClientApply(module)
+  assert.equal(localeRegs.length, 1)
+  assert.equal(localeRegs[0].ns, 'plan-quota')
+  assert.deepEqual(Object.keys(localeRegs[0].dicts).sort(), ['en', 'zh'])
+  assert.deepEqual(slotInjections, ['sidebar.footer.action'])
+  assert.equal(registrations.length, 1)
+  assert.deepEqual(registrations[0].options, {
+    name: 'sidebar.footer.action',
+    id: 'plan-quota',
+    order: 10,
+  })
+  assert.equal(typeof registrations[0].component, 'function')
+})
+
+test('buildPanel 顶部渲染套餐 Tab 并标记选中项', async () => {
+  const { _internals } = await loadClientModule()
+  assert.equal(
+    _internals.buildPanel({
+      t: (k, p) => _internals.translate(_internals.dictOf('zh'), k, p),
+      placement: null,
+    }),
+    null,
+  )
+  const panel = _internals.buildPanel({
+    t: (k, p) => _internals.translate(_internals.dictOf('zh'), k, p),
+    placement: { left: 8, bottom: 48, width: 300, maxHeight: 840 },
+    plan: 'kimi',
+    onSelectPlan: () => {},
+    onTabKeyDown: () => {},
+    tabRefs: { current: {} },
+    refreshing: false,
+    data: { fetchedAt: 1700000000000 },
+    phase: 'ready',
+    body: { type: 'div', props: { children: [] } },
+    panelRef: { current: null },
+    onRefresh: () => {},
+    onClose: () => {},
+  })
+  const els = collectElements(panel)
+  assert.ok(els.some((e) => e.props?.role === 'dialog'))
+  assert.ok(els.some((e) => e.props?.role === 'tablist'))
+  const tabs = els.filter((e) => e.props?.role === 'tab')
+  assert.equal(tabs.length, 2)
+  assert.deepEqual(tabs.map(textOf), ['OpenCode Go', 'Kimi'])
+  assert.deepEqual(tabs.map((t) => t.props['aria-selected']), [false, true])
+  assert.ok(els.some((e) => e.type === 'button' && e.props['aria-label'] === '刷新'))
+  assert.ok(els.some((e) => e.type === 'button' && e.props['aria-label'] === '关闭'))
+})
+
+test('Chip 渲染零占位锚点，窄轨道回退内联紧凑样式', async () => {
+  const module = await loadClientModule()
+  const { registrations } = registerClientApply(module)
+  const Chip = registrations[0].component
+  const wideTree = Chip({ wide: true })
+  const wideEls = collectElements(wideTree)
+  assert.ok(wideEls.some((e) => e.type === 'span' && String(e.props.className).includes('pq-anchor')))
+
+  const railTree = Chip({ wide: false })
+  const railButtons = collectElements(railTree).filter(
+    (e) => e.type === 'button' && String(e.props.className).includes('pq-chip'),
+  )
+  assert.equal(railButtons.length, 1)
+  assert.ok(railButtons[0].props.className.includes('pq-compact'))
+  assert.notEqual(railButtons[0].props.style?.position, 'fixed')
+})
