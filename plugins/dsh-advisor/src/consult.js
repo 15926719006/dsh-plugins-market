@@ -127,6 +127,16 @@ export function shortReason(error) {
   return firstLine.length > 200 ? `${firstLine.slice(0, 199)}…` : firstLine
 }
 
+/** Text for a model route that cannot be resolved, keeping the adapter's own reason. */
+function modelUnavailableText(provider, model, error) {
+  return `The advisor model ${provider}/${model} is currently unavailable (${shortReason(error)}). Continue with your own judgement.`
+}
+
+/** Whether a session id is present enough to forward to provider routing headers. */
+function hasSessionId(sessionId) {
+  return sessionId !== undefined && sessionId !== null && sessionId !== ''
+}
+
 /**
  * Run one consultation.
  *
@@ -137,6 +147,7 @@ export function shortReason(error) {
  * @param {string} input.transcript - the serialized conversation.
  * @param {object} [input.info] - pre-resolved model info, to avoid a second lookup.
  * @param {boolean} [input.seesImages] - whether result images reach the reviewer.
+ * @param {string} [input.sessionId] - session id forwarded to the provider so per-session routing headers are set.
  * @param {AbortSignal} [input.signal] - tool-call cancellation.
  * @param {number} [input.timeoutMs] - time limit.
  * @param {number} [input.maxOutputTokens] - output cap.
@@ -167,8 +178,10 @@ export async function consultAdvisor(input) {
     let info
     try {
       info = input.info ?? await ctx.llm.resolveModelInfo(provider, model, deadline.signal)
-    } catch {
-      return settle('model_unavailable', ADVISOR_FAILURE_TEXT.model_unavailable)
+    } catch (error) {
+      if (deadline.timedOut()) return settle('timed_out', ADVISOR_FAILURE_TEXT.timed_out)
+      if (deadline.signal.aborted) return settle('cancelled', ADVISOR_FAILURE_TEXT.cancelled)
+      return settle('model_unavailable', modelUnavailableText(provider, model, error), { reason: shortReason(error) })
     }
     const system = advisorSystemPrompt({ seesImages: false })
     const parts = []
@@ -180,6 +193,7 @@ export async function consultAdvisor(input) {
       messages: [{ role: 'user', content: [{ type: 'text', text: transcript }] }],
       maxTokens: maxOutputTokens,
       temperature,
+      ...(hasSessionId(input.sessionId) ? { sessionId: input.sessionId } : {}),
       signal: deadline.signal,
     })
     for await (const chunk of stream) {

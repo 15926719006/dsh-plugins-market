@@ -139,6 +139,7 @@ export function createAdvisorTool(ctx, config) {
         model: route.model,
         transcript: transcript.text,
         info,
+        sessionId: session.id,
         signal: exec.signal,
         timeoutMs,
         maxOutputTokens,

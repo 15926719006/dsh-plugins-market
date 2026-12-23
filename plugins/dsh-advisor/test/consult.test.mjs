@@ -80,3 +80,69 @@ test('shortReason keeps one trimmed line', () => {
   assert.equal(shortReason(new Error('\n  first line\nsecond')), 'first line')
   assert.equal(shortReason(undefined), 'the request failed')
 })
+
+test('forwards sessionId to llm.stream so providers can route the request', async () => {
+  const seen = []
+  const ctx = fakeCtx([{ type: 'text-delta', text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }])
+  const inner = ctx.llm.stream
+  ctx.llm.stream = (options) => {
+    seen.push(options)
+    return inner(options)
+  }
+  const result = await consultAdvisor({ ctx, ...base, sessionId: 'session-123' })
+  assert.equal(result.outcome, 'advice')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].sessionId, 'session-123')
+})
+
+test('omits sessionId from llm.stream when it is missing or empty', async () => {
+  for (const sessionId of [undefined, '', null]) {
+    const seen = []
+    const ctx = fakeCtx([{ type: 'text-delta', text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }])
+    const inner = ctx.llm.stream
+    ctx.llm.stream = (options) => {
+      seen.push(options)
+      return inner(options)
+    }
+    const result = await consultAdvisor({ ctx, ...base, sessionId })
+    assert.equal(result.outcome, 'advice')
+    assert.equal('sessionId' in seen[0], false)
+  }
+})
+
+test('model lookup failure names the route and keeps the underlying reason', async () => {
+  let streamed = false
+  const reason = 'pi-ai provider "opencode-go" has no configured model "deepseek-v4-pro"'
+  const ctx = {
+    llm: {
+      async resolveModelInfo() { throw new Error(reason) },
+      stream() {
+        streamed = true
+        return (async function* stream() {})()
+      },
+    },
+  }
+  const result = await consultAdvisor({ ctx, provider: 'opencode-go', model: 'deepseek-v4-pro', transcript: 'x' })
+  assert.equal(streamed, false)
+  assert.equal(result.outcome, 'model_unavailable')
+  assert.match(result.text, /opencode-go\/deepseek-v4-pro/)
+  assert.ok(result.text.includes(reason), `expected real reason in: ${result.text}`)
+  assert.match(result.text, /Continue with your own judgement/)
+})
+
+test('model lookup timeout settles as timed_out instead of model_unavailable', async () => {
+  const ctx = {
+    llm: {
+      async resolveModelInfo(_provider, _model, signal) {
+        await new Promise((resolve) => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener('abort', resolve, { once: true })
+        })
+        throw new Error('aborted')
+      },
+      stream() { throw new Error('should not stream') },
+    },
+  }
+  const result = await consultAdvisor({ ctx, ...base, timeoutMs: 30 })
+  assert.equal(result.outcome, 'timed_out')
+})
