@@ -369,6 +369,26 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function getLocalStorage() {
+      try {
+        return window.localStorage
+      } catch {
+        // Accessing window.localStorage itself can throw SecurityError when storage is blocked.
+        return undefined
+      }
+    }
+
+    function findLayoutContainer(el) {
+      let cur = el === null || el === undefined ? null : el.parentElement
+      for (let i = 0; cur !== null && cur !== undefined && i < 6; i += 1, cur = cur.parentElement) {
+        if (typeof cur.getBoundingClientRect === 'function') {
+          const r = cur.getBoundingClientRect()
+          if (r.width > 0) return cur
+        }
+      }
+      return null
+    }
+
     function computeChipPlacement(anchorRect, viewportWidth) {
       return {
         top: Math.round(anchorRect.bottom + 14),
@@ -388,17 +408,18 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function computePlacements(anchorRect, viewportWidth, viewportHeight, narrow) {
+    function computePlacements(containerRect, viewportWidth, viewportHeight, narrow, chipRect) {
       if (narrow) {
+        const ref = chipRect || containerRect
         return {
           chip: null,
-          panel: computePanelPlacement(anchorRect, anchorRect.top, viewportWidth, viewportHeight),
+          panel: computePanelPlacement({ left: ref.left }, ref.top, viewportWidth, viewportHeight),
         }
       }
-      const chip = computeChipPlacement(anchorRect, viewportWidth)
+      const chip = computeChipPlacement(containerRect, viewportWidth)
       return {
         chip,
-        panel: computePanelPlacement(anchorRect, chip.top, viewportWidth, viewportHeight),
+        panel: computePanelPlacement(containerRect, chip.top, viewportWidth, viewportHeight),
       }
     }
 
@@ -596,7 +617,7 @@ window.__ModuleLoader__.load({
         )
         const t = (key, params) => translate(dictOf(localeId), key, params)
 
-        const [plan, setPlan] = React.useState(() => readStoredPlan(window.localStorage))
+        const [plan, setPlan] = React.useState(() => readStoredPlan(getLocalStorage()))
         const [byPlan, setByPlan] = React.useState(() => ({
           go: { phase: 'loading', data: null, refreshing: false },
           kimi: { phase: 'loading', data: null, refreshing: false },
@@ -634,16 +655,28 @@ window.__ModuleLoader__.load({
         const selectPlan = React.useCallback((nextPlan) => {
           if (!PLAN_ORDER.includes(nextPlan)) return
           setPlan(nextPlan)
-          writeStoredPlan(window.localStorage, nextPlan)
+          writeStoredPlan(getLocalStorage(), nextPlan)
         }, [])
 
         const place = React.useCallback(() => {
           const anchor = anchorRef.current
-          if (anchor === null || typeof anchor.getBoundingClientRect !== 'function') return
-          const rect = anchor.getBoundingClientRect()
+          if (anchor === null) return
+          const container = findLayoutContainer(anchor)
+          const rect =
+            container !== null
+              ? container.getBoundingClientRect()
+              : typeof anchor.getBoundingClientRect === 'function'
+                ? anchor.getBoundingClientRect()
+                : null
+          if (rect === null || !(rect.width > 0)) return
+          const chipEl = buttonRef.current
+          const chipRect =
+            narrow && chipEl !== null && typeof chipEl.getBoundingClientRect === 'function'
+              ? chipEl.getBoundingClientRect()
+              : null
           const vw = window.innerWidth
           const vh = window.innerHeight
-          const next = computePlacements(rect, vw, vh, narrow)
+          const next = computePlacements(rect, vw, vh, narrow, chipRect)
           setPlacement((prev) => (samePlacement(prev, next) ? prev : next))
         }, [narrow])
 
@@ -691,9 +724,15 @@ window.__ModuleLoader__.load({
           window.addEventListener('transitionend', onTransitionEnd, true)
           window.addEventListener('animationend', onTransitionEnd, true)
           let observer = null
-          if (typeof window.ResizeObserver === 'function' && anchorRef.current !== null && anchorRef.current.parentElement !== null) {
+          const observed =
+            findLayoutContainer(anchorRef.current) !== null
+              ? findLayoutContainer(anchorRef.current)
+              : anchorRef.current !== null
+                ? anchorRef.current.parentElement
+                : null
+          if (typeof window.ResizeObserver === 'function' && observed !== null && observed !== undefined) {
             observer = new window.ResizeObserver(onReposition)
-            observer.observe(anchorRef.current.parentElement)
+            observer.observe(observed)
           }
           return () => {
             if (rafId !== null) window.cancelAnimationFrame(rafId)
@@ -863,9 +902,7 @@ window.__ModuleLoader__.load({
             key: 'anchor',
             ref: anchorRef,
             className: 'pq-anchor',
-            style: narrow
-              ? { display: 'block', width: 0, height: 0, minHeight: 0, flex: '0 0 0px', alignSelf: 'flex-start', pointerEvents: 'none' }
-              : { display: 'block', width: '100%', height: 0, minHeight: 0, flex: '0 0 auto', alignSelf: 'flex-start', pointerEvents: 'none' },
+            style: { position: 'fixed', left: '0px', top: '0px', width: 0, height: 0, pointerEvents: 'none' },
             'aria-hidden': 'true',
           }),
           chip,
@@ -960,6 +997,8 @@ window.__ModuleLoader__.load({
         formatMoney,
         readStoredPlan,
         writeStoredPlan,
+        getLocalStorage,
+        findLayoutContainer,
         computeChipPlacement,
         computePanelPlacement,
         computePlacements,

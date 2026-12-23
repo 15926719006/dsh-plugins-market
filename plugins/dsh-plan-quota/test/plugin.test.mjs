@@ -781,7 +781,7 @@ test('Chip 渲染零占位锚点，窄轨道回退内联紧凑样式', async () 
   assert.notEqual(railButtons[0].props.style?.position, 'fixed')
 })
 
-test('宽屏首帧徽章即 fixed 隐藏不撑高文档流，锚点满宽零高度不自拉伸', async () => {
+test('宽屏首帧徽章即 fixed 隐藏不撑高文档流，锚点自身也脱离流不占 flex 宽', async () => {
   const module = await loadClientModule()
   const { registrations } = registerClientApply(module)
   const Chip = registrations[0].component
@@ -789,9 +789,9 @@ test('宽屏首帧徽章即 fixed 隐藏不撑高文档流，锚点满宽零高�
   const els = collectElements(wideTree)
   const anchor = els.find((e) => e.type === 'span' && String(e.props.className).includes('pq-anchor'))
   assert.ok(anchor, 'anchor exists')
-  assert.equal(anchor.props.style?.width, '100%', 'anchor spans full container width so rect.right is container right')
+  assert.equal(anchor.props.style?.position, 'fixed', 'anchor out of flow so never pushes siblings in footerActions')
+  assert.equal(anchor.props.style?.width, 0, 'anchor has zero width')
   assert.equal(anchor.props.style?.height, 0, 'anchor has zero height')
-  assert.equal(anchor.props.style?.alignSelf, 'flex-start', 'anchor must not stretch when a sibling grows')
 
   const chipBtn = els.find((e) => e.type === 'button' && String(e.props.className).includes('pq-chip'))
   assert.equal(chipBtn.props.style?.position, 'fixed', 'chip is fixed from the very first render (never enters flow)')
@@ -800,15 +800,15 @@ test('宽屏首帧徽章即 fixed 隐藏不撑高文档流，锚点满宽零高�
 
 test('computePlacements 宽屏给徽章与弹层坐标，窄轨道徽章内联且弹层贴流内徽章上方', async () => {
   const { _internals } = await loadClientModule()
-  const wide = _internals.computePlacements({ left: 8, right: 272, top: 842, bottom: 842 }, 1440, 900, false)
+  const wide = _internals.computePlacements({ left: 8, right: 272, top: 842, bottom: 842 }, 1440, 900, false, null)
   assert.deepEqual(wide, {
     chip: { top: 856, right: 1178 },
     panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 },
   })
-  const rail = _internals.computePlacements({ left: 8, right: 52, top: 818, bottom: 818 }, 1440, 900, true)
+  const rail = _internals.computePlacements({ left: 8, right: 52, top: 818, bottom: 818 }, 1440, 900, true, { left: 16, top: 816 })
   assert.equal(rail.chip, null)
-  assert.equal(rail.panel.bottom, 86, 'panel bottom edge at 900 - 86 = 814, 4px above inline chip top 818')
-  assert.equal(rail.panel.left, 8)
+  assert.equal(rail.panel.bottom, 88, 'panel bottom edge at 900 - 88 = 812, 4px above inline chip top 816')
+  assert.equal(rail.panel.left, 16)
 })
 
 test('samePlacement 只在两组几何数值完全一致时为真，避免稳定采样反复重渲染', async () => {
@@ -850,15 +850,15 @@ test('窄轨道残留 placement.chip 为 null 时切回宽屏渲染不抛错且�
   assert.equal(chipBtn.props.style?.visibility, 'hidden', 'waits for fresh wide placement before showing')
 })
 
-test('窄轨道下锚点占宽为 0 不抢紧凑圆环的 flex 宽度', async () => {
+test('窄轨道下锚点同样脱离文档流，不与流内紧凑圆环争宽度', async () => {
   const module = await loadClientModule()
   const { registrations } = registerClientApply(module)
   const Chip = registrations[0].component
   const railTree = Chip({ wide: false })
   const anchor = collectElements(railTree).find((e) => e.type === 'span' && String(e.props.className).includes('pq-anchor'))
   assert.ok(anchor, 'anchor still rendered for panel measurement')
+  assert.equal(anchor.props.style?.position, 'fixed', 'anchor fixed (out of flow) in rail too')
   assert.equal(anchor.props.style?.width, 0, 'anchor width 0 in rail')
-  assert.equal(anchor.props.style?.flex, '0 0 0px', 'anchor consumes zero flex space in width:auto rail footerActions')
 })
 
 test('UX 必修1：chipTooltip 说明 5h 数字与各窗口剩余及非健康色圆环口径，月度名称与面板一致', async () => {
@@ -951,4 +951,70 @@ test('icon.svg 为原创自包含矢量且体积受限', async () => {
   for (const banned of ['<text', '<script', '<style', 'foreignObject', 'onload', '<image']) {
     assert.ok(!icon.includes(banned), `icon must not contain ${banned}`)
   }
+})
+
+test('评审 I-1：window.localStorage getter 抛 SecurityError 时渲染、点击徽章与切 Tab 都不抛错', async () => {
+  let callIdx = 0
+  const module = await loadClientModule({
+    reactOverrides: {
+      useState: (init) => {
+        const idx = callIdx++
+        if (idx === 2) return [true, () => {}] // open = true so panel tabs render
+        return [typeof init === 'function' ? init() : init, () => {}]
+      },
+    },
+  })
+  const { registrations } = registerClientApply(module)
+  const Chip = registrations[0].component
+  Object.defineProperty(globalThis.window, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError: storage disabled')
+    },
+  })
+
+  let tree
+  assert.doesNotThrow(() => {
+    callIdx = 0
+    tree = Chip({ wide: true })
+  }, 'render must not throw when localStorage getter throws')
+  const els = collectElements(tree)
+  const chipBtn = els.find((e) => e.type === 'button' && String(e.props.className).includes('pq-chip'))
+  assert.doesNotThrow(() => chipBtn.props.onClick(), 'chip click must not throw')
+  const tabs = els.filter((e) => e.props?.role === 'tab')
+  assert.equal(tabs.length, 2)
+  for (const tab of tabs) {
+    assert.doesNotThrow(() => tab.props.onClick(), 'tab click must not throw when storage getter throws')
+  }
+  assert.ok(tabs.some((t) => t.props['aria-selected'] === true), 'default tab selection still renders (kimi)')
+})
+
+test('评审 I-2：findLayoutContainer 跳过 display:contents 零宽包装层找到真实容器', async () => {
+  const { _internals } = await loadClientModule()
+  const container = {
+    getBoundingClientRect: () => ({ left: 8, right: 272, top: 818, bottom: 842, width: 264, height: 24 }),
+    parentElement: null,
+  }
+  const wrapB = {
+    getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+    parentElement: container,
+  }
+  const wrapA = {
+    getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+    parentElement: wrapB,
+  }
+  const anchor = { parentElement: wrapA }
+  assert.equal(_internals.findLayoutContainer(anchor), container)
+  assert.equal(_internals.findLayoutContainer(null), null)
+  const orphan = { getBoundingClientRect: () => ({ width: 0 }), parentElement: null }
+  assert.equal(_internals.findLayoutContainer(orphan), null)
+})
+
+test('评审 I-2：同槽位有 24px 兄弟插件时宽屏徽章与弹层位置与无兄弟时完全一致', async () => {
+  const { _internals } = await loadClientModule()
+  const noSibling = _internals.computePlacements({ left: 8, right: 272, top: 842, bottom: 842 }, 1440, 900, false, null)
+  // A 24px-tall sibling sits in footerActions (y 818..842); container bottom and right stay 842 / 272.
+  const withSibling = _internals.computePlacements({ left: 8, right: 272, top: 818, bottom: 842 }, 1440, 900, false, null)
+  assert.deepEqual(withSibling, noSibling)
+  assert.deepEqual(withSibling.chip, { top: 856, right: 1178 })
 })

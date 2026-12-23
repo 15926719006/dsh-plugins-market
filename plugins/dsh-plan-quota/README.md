@@ -20,7 +20,7 @@
 
 本插件只注册到官方 `sidebar.footer.action` 列表槽位（id `plan-quota`），**不占用也不替换** `settings.launcher` / `settings.trigger`（那两个 `single` 槽位顶掉后会让头像和账号菜单消失）。
 
-- **宽屏侧栏**：组件内部用一个宽 0、最小高度 0、`align-self: stretch` 的自身锚点测 `getBoundingClientRect()`，把徽章以 `position: fixed` 放到紧贴账号行上方锚点推算出的账号行垂直中心（`anchorRect.bottom + 26`），右边缘对齐侧栏内容右缘内侧 10px；`max-width: 128px` 文字省略，不与左侧头像和昵称重叠。位置只依赖自身锚点矩形，不读宿主 DOM、不写宿主 CSS。
+- **宽屏侧栏**：徽章与自身锚点都以 `position: fixed` **脱离 `sidebar.footer.action` 的文档流**（锚点宽 0、高 0，完全不占流内 flex 空间，因此不会推高容器或推走同槽位的其他插件）。定位时从锚点向上跳过 `display: contents` 零宽包装层，找到第一个有宽度的槽位容器（`.footerActions`）矩形，用容器的 `bottom`（即账号区上缘，恒与账号行位置对应）和 `right` 计算徽章位置：`top = 容器 bottom + 14`（徽章高 24px，中心对齐 `NnNeMo` 所在行的中心），`right` 让徽章右缘落在侧栏内容右缘内侧 10px；`max-width: 128px` 文字省略。不读其他插件 DOM、不写宿主 CSS。
 - **轨道模式（侧栏收起，`wide === false`）**：自动回退为 `sidebar.footer.action` 原生流内 24×24 圆环，不做悬浮覆盖。
 - **已知边界（选型时已确认）**：宿主的账号 `<button>` 本身铺满整行（约 260px 宽，文字靠左），因此徽章覆盖的右侧那一小块区域点击会打开额度弹层而不是账号菜单；点头像与昵称所在的左侧区域仍正常打开账号菜单。桌面版「有更新」提示按钮偶尔也出现在该行右侧，极端情况下可能与徽章右侧相碰。
 
@@ -80,7 +80,7 @@ dsh plugin --profile desktop add "git+https://github.com/15926719006/dsh-plugins
 
 ### 与旧「OpenCode Go 额度」插件的关系
 
-本插件已经内置 OpenCode Go Tab。如果本机同时启用旧的 `@local/dsh-opencode-quota`，账号行上方还会留着旧插件的 `Go NN% · HH:mm 刷新` 徽章。
+本插件已经内置 OpenCode Go Tab。如果本机同时启用旧的 `@local/dsh-opencode-quota`，账号行上方还会留着旧插件的 `Go NN% · HH:mm 刷新` 徽章——两者位置互不推挤：旧徽章留在它自己的上方槽位行，本插件徽章仍在账号昵称右侧同一行。
 
 - 建议：在「插件 → 已安装」里把旧的 **OpenCode Go 额度** 设为**禁用**（不用卸载；以后想恢复，重新启用它即可，本插件的 Go Tab 与它互不影响）。
 - 禁用本插件（套餐额度）后，新的右下侧徽章消失；重新启用即可恢复。
