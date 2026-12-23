@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { dirname, join, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -913,7 +914,7 @@ test('插件 patch 插入独立 plan-quota 行，不覆盖其他行', async () =
   assert.deepEqual(ids, ['plan-quota'])
 })
 
-test('locale meta、plugins.json 与 README 结构一致', async () => {
+test('locale meta 与 README 结构一致（市场仓库内同时核对 plugins.json）', async () => {
   const zh = JSON.parse(await readFile(join(PACKAGE_DIR, 'locale', 'zh.json'), 'utf8'))
   const en = JSON.parse(await readFile(join(PACKAGE_DIR, 'locale', 'en.json'), 'utf8'))
   assert.equal(zh.meta.title, '套餐额度')
@@ -924,15 +925,19 @@ test('locale meta、plugins.json 与 README 结构一致', async () => {
   assert.ok(zh.meta.description.length >= 40)
   assert.ok(en.meta.description.includes('Kimi') && en.meta.description.includes('OpenCode Go'))
 
-  const marketRoot = resolve(PACKAGE_DIR, '..', '..')
-  const display = JSON.parse(await readFile(join(marketRoot, 'plugins.json'), 'utf8'))
-  const entry = display.plugins['dsh-plan-quota']
-  assert.ok(entry, 'plugins.json has dsh-plan-quota entry')
-  assert.equal(entry.title.zh, zh.meta.title)
-  assert.equal(entry.title.en, en.meta.title)
-  assert.equal(entry.description.zh, zh.meta.description)
-  assert.equal(entry.description.en, en.meta.description)
-  assert.ok(Object.prototype.hasOwnProperty.call(display.metadata.categories, entry.category))
+  // plugins.json belongs to the market index repo, not the installed package;
+  // verify it whenever this package runs inside the market checkout.
+  const marketIndexPath = resolve(PACKAGE_DIR, '..', '..', 'plugins.json')
+  if (existsSync(marketIndexPath)) {
+    const display = JSON.parse(await readFile(marketIndexPath, 'utf8'))
+    const entry = display.plugins['dsh-plan-quota']
+    assert.ok(entry, 'plugins.json has dsh-plan-quota entry')
+    assert.equal(entry.title.zh, zh.meta.title)
+    assert.equal(entry.title.en, en.meta.title)
+    assert.equal(entry.description.zh, zh.meta.description)
+    assert.equal(entry.description.en, en.meta.description)
+    assert.ok(Object.prototype.hasOwnProperty.call(display.metadata.categories, entry.category))
+  }
 
   const readme = await readFile(join(PACKAGE_DIR, 'README.md'), 'utf8')
   assert.ok(readme.startsWith('# 套餐额度'))
