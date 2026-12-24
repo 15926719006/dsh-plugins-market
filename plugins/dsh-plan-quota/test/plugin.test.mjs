@@ -434,7 +434,7 @@ test('包清单符合市场与本机规格', async () => {
   assert.equal(manifest.name, '@local/dsh-plan-quota')
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/u)
   assert.equal(manifest.private, true)
-  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.4')
+  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.4 || ^0.4.0-alpha.1', 'engines.dsh must accept both DSH 0.3.x and 0.4.x including prereleases')
   assert.equal(manifest.scripts, undefined)
   assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.equal(manifest.exports['./client'], './client.js')

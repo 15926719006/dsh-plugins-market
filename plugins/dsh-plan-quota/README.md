@@ -91,7 +91,7 @@ dsh plugin --profile desktop add "git+https://github.com/15926719006/dsh-plugins
 
 ## 配置
 
-没有自定义配置项。凭据引用固定为 `OPENCODE_GO_API_KEY` 与 `KIMI_API_KEY`（`~/.dsh/.credentials.yaml` 的 `refs` 中配置），上游地址固定为官方接口。要求 DSH `^0.3.0-rc.4`（位置计算基于 DSH 0.3 的页脚槽位布局）。
+没有自定义配置项。凭据引用固定为 `OPENCODE_GO_API_KEY` 与 `KIMI_API_KEY`（`~/.dsh/.credentials.yaml` 的 `refs` 中配置），上游地址固定为官方接口。支持 DSH `0.3.x`（≥ `0.3.0-rc.4`）与 `0.4.x`（含 alpha/rc 预发布版），声明范围为 `^0.3.0-rc.4 || ^0.4.0-alpha.1`——两代版本的页脚槽位与所需服务接口一致（已在 DSH `0.3.0-rc.4` 与 `0.4.0-alpha.1` 上实测）。
 
 ## 目录
 

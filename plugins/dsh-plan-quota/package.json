@@ -6,7 +6,7 @@
   "description": "Tabbed OpenCode Go and Kimi subscription quota in one popover, with a compact chip beside the account launcher at the bottom-left.",
   "license": "MIT",
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-alpha.1"
   },
   "exports": {
     ".": "./index.js",
