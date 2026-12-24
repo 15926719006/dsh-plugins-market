@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-plan-quota",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "description": "Tabbed OpenCode Go and Kimi subscription quota in one popover, with a compact chip beside the account launcher at the bottom-left.",
