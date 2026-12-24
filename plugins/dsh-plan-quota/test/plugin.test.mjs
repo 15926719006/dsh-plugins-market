@@ -659,12 +659,17 @@ test('extraUsageModel 与 formatMoney 展示余额、总额和开关状态', asy
   assert.match(_internals.formatMoney(4421, 'CNY', 'en'), /44\.21/)
 })
 
-test('computeChipPlacement 与弹层位置夹在视口内', async () => {
+test('computeNextToNameChip 与弹层位置基础边界', async () => {
   const { _internals } = await loadClientModule()
-  assert.deepEqual(_internals.computeChipPlacement({ bottom: 842, right: 272, left: 8 }, 1440), {
-    top: 856,
-    right: 1178,
-  })
+  assert.deepEqual(
+    _internals.computeNextToNameChip(
+      { left: 48, right: 104.6, width: 56.6 },
+      { left: 10, right: 270, top: 846, bottom: 890, height: 44 },
+      { left: 8, right: 272, top: 842, bottom: 842 },
+      null,
+    ),
+    { left: 115, top: 856, mode: 'full' },
+  )
   const panel = _internals.computePanelPlacement({ left: 8 }, 856, 1440, 900)
   assert.deepEqual(panel, { left: 8, bottom: 48, width: 300, maxHeight: 840 })
   for (const vw of [280, 200]) {
@@ -672,6 +677,70 @@ test('computeChipPlacement 与弹层位置夹在视口内', async () => {
     assert.ok(narrow.left >= 0)
     assert.ok(narrow.left + narrow.width <= vw, `panel fits viewport ${vw}`)
   }
+})
+
+test('昵称右侧避让「新版本」按钮：真实桌面坐标下徽章落在昵称旁且远离 x=340..412 的更新按钮', async () => {
+  const { _internals } = await loadClientModule()
+  // Measured from real desktop AX tree (window top 25 subtracted):
+  // account row y 940..984, account button x 10..330, label NnNeMo right ~104.6, update button x 340..412.
+  const layout = _internals.computeNextToNameChip(
+    { left: 48, right: 104.6, width: 56.6 },
+    { left: 10, right: 330, top: 940, bottom: 984, height: 44 },
+    { left: 8, right: 412, top: 936, bottom: 940 },
+    340,
+  )
+  assert.deepEqual(layout, { left: 115, top: 950, mode: 'full' })
+  assert.ok(layout.left >= 104.6 + 8, 'sits right next to NnNeMo')
+  // Even with a generous chip width of 100px, chip right edge (215) is far left of update button left (340).
+  assert.ok(layout.left + 100 <= 340 - 20, 'never reaches update button')
+
+  // Narrower sidebar with update button close to the name -> drops Kimi prefix first, then ring-only.
+  const medium = _internals.computeNextToNameChip(
+    { left: 48, right: 104.6 },
+    { left: 10, right: 200, top: 846, bottom: 890, height: 44 },
+    { left: 8, right: 280, top: 842, bottom: 842 },
+    208,
+  )
+  assert.equal(medium.mode, 'percent')
+  assert.equal(medium.left, 115)
+  assert.ok(medium.left + 64 <= 200 - 8, 'percent chip fits before update button')
+
+  const tight = _internals.computeNextToNameChip(
+    { left: 48, right: 104.6 },
+    { left: 10, right: 178, top: 846, bottom: 890, height: 44 },
+    { left: 8, right: 280, top: 842, bottom: 842 },
+    186,
+  )
+  assert.equal(tight.mode, 'ring')
+  assert.ok(tight.left + 24 < 170, 'ring-only chip stays clear of update button')
+
+  // Missing label/account rects falls back safely without throwing.
+  assert.deepEqual(
+    _internals.computeNextToNameChip(null, null, { left: 8, right: 272, top: 842, bottom: 842 }, null),
+    { left: 108, top: 856, mode: 'full' },
+  )
+})
+
+test('computeRightObstacleLeft 只取同一水平带内按钮的最左左缘，忽略上方槽位行按钮', async () => {
+  const { _internals } = await loadClientModule()
+  const rects = [
+    { left: 8, right: 163, top: 918, bottom: 942, width: 155, height: 24 }, // old Go chip row above (center 930 vs row 962 diff 32)
+    { left: 340, right: 412, top: 948, bottom: 976, width: 72, height: 28 }, // 新版本 button (center 962)
+    { left: 365, right: 390, top: 951, bottom: 973, width: 25, height: 22 },
+  ]
+  assert.equal(_internals.computeRightObstacleLeft(rects, 962), 340)
+  assert.equal(_internals.computeRightObstacleLeft([rects[0]], 962), null)
+  assert.equal(_internals.computeRightObstacleLeft([], 962), null)
+})
+
+test('chipTextFor 按布局模式输出文案', async () => {
+  const { _internals } = await loadClientModule()
+  const t = (k) => ({ 'chip.label.kimi': 'Kimi', 'chip.label.go': 'Go' })[k] || k
+  assert.equal(_internals.chipTextFor('full', 'kimi', 98, t), 'Kimi 98%')
+  assert.equal(_internals.chipTextFor('full', 'kimi', null, t), 'Kimi')
+  assert.equal(_internals.chipTextFor('percent', 'kimi', 100, t), '100%')
+  assert.equal(_internals.chipTextFor('percent', 'go', null, t), 'Go')
+  assert.equal(_internals.chipTextFor('ring', 'kimi', 98, t), null)
 })
 
 test('中英文字典键一致且 translate 插值正确', async () => {
@@ -801,12 +870,28 @@ test('宽屏首帧徽章即 fixed 隐藏不撑高文档流，锚点自身也脱�
 
 test('computePlacements 宽屏给徽章与弹层坐标，窄轨道徽章内联且弹层贴流内徽章上方', async () => {
   const { _internals } = await loadClientModule()
-  const wide = _internals.computePlacements({ left: 8, right: 272, top: 842, bottom: 842 }, 1440, 900, false, null)
+  const wide = _internals.computePlacements(
+    {
+      containerRect: { left: 8, right: 272, top: 842, bottom: 842 },
+      labelRect: { left: 48, right: 104.6 },
+      accountRect: { left: 10, right: 270, top: 846, bottom: 890, height: 44 },
+      limitRight: null,
+      chipRect: null,
+    },
+    1440,
+    900,
+    false,
+  )
   assert.deepEqual(wide, {
-    chip: { top: 856, right: 1178 },
+    chip: { left: 115, top: 856, mode: 'full' },
     panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 },
   })
-  const rail = _internals.computePlacements({ left: 8, right: 52, top: 818, bottom: 818 }, 1440, 900, true, { left: 16, top: 816 })
+  const rail = _internals.computePlacements(
+    { containerRect: { left: 8, right: 52, top: 818, bottom: 818 }, chipRect: { left: 16, top: 816 } },
+    1440,
+    900,
+    true,
+  )
   assert.equal(rail.chip, null)
   assert.equal(rail.panel.bottom, 88, 'panel bottom edge at 900 - 88 = 812, 4px above inline chip top 816')
   assert.equal(rail.panel.left, 16)
@@ -815,13 +900,14 @@ test('computePlacements 宽屏给徽章与弹层坐标，窄轨道徽章内联�
 test('samePlacement 只在两组几何数值完全一致时为真，避免稳定采样反复重渲染', async () => {
   const { _internals } = await loadClientModule()
   const a = {
-    chip: { top: 856, right: 1178 },
+    chip: { left: 115, top: 856, mode: 'full' },
     panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 },
   }
   assert.equal(_internals.samePlacement(null, null), true)
   assert.equal(_internals.samePlacement(null, a), false)
-  assert.equal(_internals.samePlacement(a, { chip: { top: 856, right: 1178 }, panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 } }), true)
-  assert.equal(_internals.samePlacement(a, { ...a, chip: { top: 868, right: 1178 } }), false)
+  assert.equal(_internals.samePlacement(a, { chip: { left: 115, top: 856, mode: 'full' }, panel: { left: 8, bottom: 48, width: 300, maxHeight: 840 } }), true)
+  assert.equal(_internals.samePlacement(a, { ...a, chip: { left: 115, top: 868, mode: 'full' } }), false)
+  assert.equal(_internals.samePlacement(a, { ...a, chip: { left: 115, top: 856, mode: 'percent' } }), false)
   assert.equal(_internals.samePlacement(a, { ...a, chip: null }), false)
   assert.equal(_internals.samePlacement(a, { ...a, panel: { ...a.panel, width: 280 } }), false)
 })
@@ -1017,9 +1103,15 @@ test('评审 I-2：findLayoutContainer 跳过 display:contents 零宽包装层�
 
 test('评审 I-2：同槽位有 24px 兄弟插件时宽屏徽章与弹层位置与无兄弟时完全一致', async () => {
   const { _internals } = await loadClientModule()
-  const noSibling = _internals.computePlacements({ left: 8, right: 272, top: 842, bottom: 842 }, 1440, 900, false, null)
-  // A 24px-tall sibling sits in footerActions (y 818..842); container bottom and right stay 842 / 272.
-  const withSibling = _internals.computePlacements({ left: 8, right: 272, top: 818, bottom: 842 }, 1440, 900, false, null)
+  const base = {
+    labelRect: { left: 48, right: 104.6 },
+    accountRect: { left: 10, right: 270, top: 846, bottom: 890, height: 44 },
+    limitRight: null,
+    chipRect: null,
+  }
+  const noSibling = _internals.computePlacements({ ...base, containerRect: { left: 8, right: 272, top: 842, bottom: 842 } }, 1440, 900, false)
+  // A 24px-tall sibling sits in footerActions (y 818..842); account row rects are unchanged.
+  const withSibling = _internals.computePlacements({ ...base, containerRect: { left: 8, right: 272, top: 818, bottom: 842 } }, 1440, 900, false)
   assert.deepEqual(withSibling, noSibling)
-  assert.deepEqual(withSibling.chip, { top: 856, right: 1178 })
+  assert.deepEqual(withSibling.chip, { left: 115, top: 856, mode: 'full' })
 })

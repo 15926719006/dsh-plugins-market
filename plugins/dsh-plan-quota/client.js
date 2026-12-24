@@ -389,10 +389,124 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    function computeChipPlacement(anchorRect, viewportWidth) {
+    const CHIP_FULL_MIN_WIDTH = 104
+    const CHIP_PERCENT_MIN_WIDTH = 64
+    const CHIP_SOLO_WIDTH = 24
+
+    /**
+     * Place the chip immediately after the account name (`labelRight + 10`), on the
+     * account row's vertical center, never extending into right-hand host buttons
+     * (such as「新版本」) or past the account container's right edge. Shrinks from
+     * full `Kimi NN%` to `NN%` to ring-only when horizontal room is tight.
+     */
+    function computeNextToNameChip(labelRect, accountRect, containerRect, limitRight) {
+      const top =
+        accountRect !== null && typeof accountRect === 'object' && Number.isFinite(accountRect.top) && Number.isFinite(accountRect.height)
+          ? Math.round(accountRect.top + accountRect.height / 2 - 12)
+          : Math.round(containerRect.bottom + 14)
+      const desiredLeft =
+        labelRect !== null && typeof labelRect === 'object' && Number.isFinite(labelRect.right)
+          ? Math.round(labelRect.right + 10)
+          : Math.round(containerRect.left + 100)
+
+      let rightLimit = Math.min(
+        accountRect !== null && typeof accountRect === 'object' && Number.isFinite(accountRect.right)
+          ? accountRect.right - 8
+          : Number.POSITIVE_INFINITY,
+        containerRect.right - 8,
+      )
+      if (typeof limitRight === 'number' && Number.isFinite(limitRight)) {
+        rightLimit = Math.min(rightLimit, limitRight - 8)
+      }
+
+      const avail = rightLimit - desiredLeft
+      if (avail >= CHIP_FULL_MIN_WIDTH) return { left: desiredLeft, top, mode: 'full' }
+      if (avail >= CHIP_PERCENT_MIN_WIDTH) return { left: desiredLeft, top, mode: 'percent' }
+      const soloLeft = Math.max(containerRect.left, Math.min(desiredLeft, rightLimit - CHIP_SOLO_WIDTH))
+      return { left: Math.round(soloLeft), top, mode: 'ring' }
+    }
+
+    function computeRightObstacleLeft(candidateRects, rowCenterY) {
+      let minLeft = null
+      for (const r of candidateRects) {
+        if (
+          r === null ||
+          typeof r !== 'object' ||
+          !(r.width > 0) ||
+          !Number.isFinite(r.left) ||
+          !Number.isFinite(r.top) ||
+          !Number.isFinite(r.height)
+        ) {
+          continue
+        }
+        const centerY = r.top + r.height / 2
+        if (Math.abs(centerY - rowCenterY) > 16) continue
+        if (minLeft === null || r.left < minLeft) minLeft = r.left
+      }
+      return minLeft
+    }
+
+    function chipTextFor(mode, plan, remaining, t) {
+      if (mode === 'ring') return null
+      const hasRem = typeof remaining === 'number' && Number.isFinite(remaining)
+      if (mode === 'percent') return hasRem ? `${remaining}%` : t(`chip.label.${plan}`)
+      return hasRem ? `${t(`chip.label.${plan}`)} ${remaining}%` : t(`chip.label.${plan}`)
+    }
+
+    /** Read-only geometry of our footer slot, the account label and host row buttons. */
+    function collectLayoutInfo(anchorEl, chipEl, panelEl) {
+      const container = findLayoutContainer(anchorEl)
+      const containerRect =
+        container !== null
+          ? container.getBoundingClientRect()
+          : anchorEl.getBoundingClientRect()
+
+      let footArea = container
+      let acctBtn = null
+      for (let i = 0; footArea !== null && i < 5; i += 1) {
+        if (typeof footArea.querySelector === 'function') {
+          const candidate = footArea.querySelector('button[aria-haspopup="menu"]')
+          if (candidate !== null && candidate !== chipEl) {
+            acctBtn = candidate
+            break
+          }
+        }
+        footArea = footArea.parentElement
+      }
+
+      let labelRect = null
+      let accountRect = null
+      let limitRight = null
+      if (acctBtn !== null && typeof acctBtn.getBoundingClientRect === 'function') {
+        accountRect = acctBtn.getBoundingClientRect()
+        const spans = [...acctBtn.querySelectorAll('span')].filter(
+          (s) => (s.textContent || '').trim().length > 0 && !s.querySelector('svg'),
+        )
+        const labelEl = spans[spans.length - 1]
+        if (labelEl !== undefined) {
+          const lr = labelEl.getBoundingClientRect()
+          if (lr.width > 0) labelRect = lr
+        }
+        const obstacleRects = [...footArea.querySelectorAll('button')]
+          .filter(
+            (b) =>
+              b !== chipEl &&
+              (chipEl === null || !chipEl.contains(b)) &&
+              !acctBtn.contains(b) &&
+              (panelEl === null || !panelEl.contains(b)) &&
+              (container === null || !container.contains(b)),
+          )
+          .map((b) => b.getBoundingClientRect())
+        const rowCenterY = accountRect.top + accountRect.height / 2
+        limitRight = computeRightObstacleLeft(obstacleRects, rowCenterY)
+      }
+
       return {
-        top: Math.round(anchorRect.bottom + 14),
-        right: Math.max(8, Math.round(viewportWidth - anchorRect.right + 10)),
+        containerRect,
+        labelRect,
+        accountRect,
+        limitRight,
+        chipRect: chipEl !== null && typeof chipEl.getBoundingClientRect === 'function' ? chipEl.getBoundingClientRect() : null,
       }
     }
 
@@ -408,18 +522,26 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function computePlacements(containerRect, viewportWidth, viewportHeight, narrow, chipRect) {
+    function computePlacements(layoutInput, viewportWidth, viewportHeight, narrow) {
+      const input = layoutInput || {}
+      const containerRect = input.containerRect
       if (narrow) {
-        const ref = chipRect || containerRect
+        const ref = input.chipRect || containerRect
         return {
           chip: null,
           panel: computePanelPlacement({ left: ref.left }, ref.top, viewportWidth, viewportHeight),
         }
       }
-      const chip = computeChipPlacement(containerRect, viewportWidth)
+      const layout = computeNextToNameChip(
+        input.labelRect || null,
+        input.accountRect || null,
+        containerRect,
+        input.limitRight === undefined ? null : input.limitRight,
+      )
+      const chip = { left: layout.left, top: layout.top, mode: layout.mode }
       return {
         chip,
-        panel: computePanelPlacement(containerRect, chip.top, viewportWidth, viewportHeight),
+        panel: computePanelPlacement(containerRect, layout.top, viewportWidth, viewportHeight),
       }
     }
 
@@ -429,7 +551,7 @@ window.__ModuleLoader__.load({
       const chipEqual =
         a.chip === null || b.chip === null
           ? a.chip === b.chip
-          : a.chip.top === b.chip.top && a.chip.right === b.chip.right
+          : a.chip.left === b.chip.left && a.chip.top === b.chip.top && a.chip.mode === b.chip.mode
       if (!chipEqual) return false
       if (a.panel === null || b.panel === null) return a.panel === b.panel
       return (
@@ -661,22 +783,11 @@ window.__ModuleLoader__.load({
         const place = React.useCallback(() => {
           const anchor = anchorRef.current
           if (anchor === null) return
-          const container = findLayoutContainer(anchor)
-          const rect =
-            container !== null
-              ? container.getBoundingClientRect()
-              : typeof anchor.getBoundingClientRect === 'function'
-                ? anchor.getBoundingClientRect()
-                : null
-          if (rect === null || !(rect.width > 0)) return
-          const chipEl = buttonRef.current
-          const chipRect =
-            narrow && chipEl !== null && typeof chipEl.getBoundingClientRect === 'function'
-              ? chipEl.getBoundingClientRect()
-              : null
+          const info = collectLayoutInfo(anchor, buttonRef.current, panelRef.current)
+          if (info.containerRect === null || !(info.containerRect.width > 0)) return
           const vw = window.innerWidth
           const vh = window.innerHeight
-          const next = computePlacements(rect, vw, vh, narrow, chipRect)
+          const next = computePlacements(info, vw, vh, narrow)
           setPlacement((prev) => (samePlacement(prev, next) ? prev : next))
         }, [narrow])
 
@@ -734,9 +845,38 @@ window.__ModuleLoader__.load({
             observer = new window.ResizeObserver(onReposition)
             observer.observe(observed)
           }
+          // Host's「新版本」/connection buttons mount and unmount dynamically inside
+          // the account row; watch DOM insertions/removals there (not attributes, so
+          // our own style updates never retrigger it) to re-avoid obstacles.
+          let mutationObserver = null
+          const footArea =
+            observed !== null && observed !== undefined
+              ? (() => {
+                  let cur = observed.parentElement
+                  for (let i = 0; cur !== null && i < 5; i += 1, cur = cur.parentElement) {
+                    if (typeof cur.querySelector === 'function' && cur.querySelector('button[aria-haspopup="menu"]') !== null) {
+                      return cur
+                    }
+                  }
+                  return observed.parentElement
+                })()
+              : null
+          if (typeof window.MutationObserver === 'function' && footArea !== null && footArea !== undefined) {
+            mutationObserver = new window.MutationObserver((records) => {
+              const relevant = records.some((m) => {
+                const t = m.target
+                if (buttonRef.current !== null && buttonRef.current.contains(t)) return false
+                if (panelRef.current !== null && panelRef.current.contains(t)) return false
+                return true
+              })
+              if (relevant) place()
+            })
+            mutationObserver.observe(footArea, { childList: true, characterData: true, subtree: true, attributes: false })
+          }
           return () => {
             if (rafId !== null) window.cancelAnimationFrame(rafId)
             if (observer !== null) observer.disconnect()
+            if (mutationObserver !== null) mutationObserver.disconnect()
             window.removeEventListener('resize', onReposition)
             window.removeEventListener('scroll', onReposition, true)
             window.removeEventListener('transitionend', onTransitionEnd, true)
@@ -794,11 +934,12 @@ window.__ModuleLoader__.load({
           fetchedAt: data === null ? undefined : data.fetchedAt,
         })
 
-        const chipText = narrow
-          ? null
-          : summary.remaining === null
-            ? t(`chip.label.${plan}`)
-            : `${t(`chip.label.${plan}`)} ${summary.remaining}%`
+        const chipMode = narrow
+          ? 'ring'
+          : placement !== null && placement.chip !== null
+            ? placement.chip.mode
+            : 'full'
+        const chipText = chipTextFor(chipMode, plan, summary.remaining, t)
 
         const ringRadius = 6.2
         const ringLength = 2 * Math.PI * ringRadius
@@ -839,8 +980,12 @@ window.__ModuleLoader__.load({
         const chipStyle = narrow
           ? undefined
           : placement === null || placement.chip === null
-            ? { position: 'fixed', top: '0px', right: '8px', visibility: 'hidden' }
-            : { position: 'fixed', top: `${placement.chip.top}px`, right: `${placement.chip.right}px` }
+            ? { position: 'fixed', left: '8px', top: '0px', visibility: 'hidden' }
+            : { position: 'fixed', left: `${placement.chip.left}px`, top: `${placement.chip.top}px` }
+
+        const sizeClass =
+          narrow || chipMode === 'ring' ? ' pq-compact' : chipMode === 'percent' ? ' pq-chip-pct' : ''
+        const chipClassName = `pq-chip pq-${summary.severity}${sizeClass}${narrow ? '' : ' pq-fixed'}`
 
         const chip = h(
           'button',
@@ -848,7 +993,7 @@ window.__ModuleLoader__.load({
             key: 'chip',
             ref: buttonRef,
             type: 'button',
-            className: `pq-chip pq-${summary.severity}${narrow ? ' pq-compact' : ' pq-fixed'}`,
+            className: chipClassName,
             style: chipStyle,
             title: chipTitle,
             'aria-label': chipTitle,
@@ -920,6 +1065,7 @@ window.__ModuleLoader__.load({
 .pq-chip.pq-error .pq-ring{color:var(--dsw-alias-state-error-primary)}
 .pq-chip.pq-idle .pq-ring{color:var(--dsw-alias-label-tertiary)}
 .pq-chip.pq-compact{width:24px;max-width:24px;padding:0;justify-content:center;gap:0}
+.pq-chip.pq-chip-pct{padding:0 6px;max-width:100px}
 .pq-chip.pq-fixed{z-index:40}
 .pq-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-primary);font-weight:500;font-variant-numeric:tabular-nums}
 .pq-ring{flex:none;display:block}
@@ -999,7 +1145,10 @@ window.__ModuleLoader__.load({
         writeStoredPlan,
         getLocalStorage,
         findLayoutContainer,
-        computeChipPlacement,
+        computeNextToNameChip,
+        computeRightObstacleLeft,
+        chipTextFor,
+        collectLayoutInfo,
         computePanelPlacement,
         computePlacements,
         samePlacement,
