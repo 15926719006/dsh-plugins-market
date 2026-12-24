@@ -181,30 +181,29 @@ test('projectGoWindow clamps percentages and tolerates missing window objects', 
   })
 })
 
-test('Kimi weekly 过滤过期超过 60 秒的 reset_time，包含顶层 usage 兜底', () => {
+test('Kimi 永不输出周额度窗口（忽略 limit_7d 与顶层 usage），Go 保留每周窗口', () => {
   const now = Date.parse('2026-12-23T05:00:00Z')
 
   const frozen = clone(KIMI_BODY)
   frozen.usages.limit_7d = { used_ratio: 0.02, reset_time: '2026-12-10T00:00:00Z' }
-  assert.equal(projectKimiUsage(frozen, now).windows.weekly, undefined)
+  assert.deepEqual(Object.keys(projectKimiUsage(frozen, now).windows).sort(), ['monthly', 'rolling'])
 
   const fresh = clone(KIMI_BODY)
   fresh.usages.limit_7d = { used_ratio: 0.0493, reset_time: '2026-12-30T00:17:35Z' }
-  const freshWeekly = projectKimiUsage(fresh, now).windows.weekly
-  assert.equal(freshWeekly.usedPercent, 4.93)
-  assert.equal(freshWeekly.remainingPercent, 95.07)
-
-  const legacyStale = { usage: { limit: '100', used: '5', resetTime: '2026-12-10T00:00:00Z' }, usages: { limit_5h: KIMI_BODY.usages.limit_5h } }
-  assert.equal(projectKimiUsage(legacyStale, now).windows.weekly, undefined)
+  assert.equal(projectKimiUsage(fresh, now).windows.weekly, undefined)
+  assert.ok(!('weekly' in projectKimiUsage(fresh, now).windows))
 
   const legacyFresh = {
     usage: { limit: '100', used: '5', resetTime: '2026-12-30T00:17:35Z' },
-    usages: { limit_5h: KIMI_BODY.usages.limit_5h },
+    usages: { limit_5h: KIMI_BODY.usages.limit_5h, limit_month_total: KIMI_BODY.usages.limit_month_total },
   }
-  const legacyWindow = projectKimiUsage(legacyFresh, now).windows.weekly
-  assert.equal(legacyWindow.key, 'weekly')
-  assert.equal(legacyWindow.usedPercent, 5)
-  assert.equal(legacyWindow.remainingPercent, 95)
+  assert.equal(projectKimiUsage(legacyFresh, now).windows.weekly, undefined)
+
+  // Payload carrying ONLY a weekly-looking bucket is NOT enough to build a Kimi snapshot.
+  assert.throws(() => projectKimiUsage({ usage: { limit: '100', used: '5', resetTime: '2026-12-30T00:17:35Z' }, usages: {} }, now), /no usable windows/u)
+
+  const go = projectGoUsage(GO_BODY, now)
+  assert.equal(go.windows.weekly.remainingPercent, 88, 'OpenCode Go keeps its weekly window')
 })
 
 test('Kimi 不编造缺失的拆分与窗口，仅 monthCode 时标 codeOnly', () => {
@@ -295,6 +294,7 @@ test('Host 路由请求正确的上游 URL 与 Bearer 头并返回投影结果',
   assert.equal(kimiPayload.ok, true)
   assert.equal(kimiPayload.provider, 'kimi')
   assert.equal(kimiPayload.windows.monthly.remainingPercent, 17.44)
+  assert.equal(kimiPayload.windows.weekly, undefined, 'Kimi route never exposes weekly window even if upstream sends limit_7d')
   assert.equal(kimiPayload.extraUsage.balanceCents, 4421)
   assert.ok(!kimiWritten.body.includes('cnt9tpcudu6f8a9ef3bg'))
 
@@ -1114,4 +1114,31 @@ test('评审 I-2：同槽位有 24px 兄弟插件时宽屏徽章与弹层位置�
   const withSibling = _internals.computePlacements({ ...base, containerRect: { left: 8, right: 272, top: 818, bottom: 842 } }, 1440, 900, false)
   assert.deepEqual(withSibling, noSibling)
   assert.deepEqual(withSibling.chip, { left: 115, top: 856, mode: 'full' })
+})
+
+test('Kimi 前端即使收到含 weekly 的数据也不渲染每周行或 tooltip，Go 保留每周', async () => {
+  const { _internals } = await loadClientModule()
+  const t = (key, params) => _internals.translate(_internals.dictOf('zh'), key, params)
+  const withWeekly = {
+    rolling: { key: 'rolling', usedPercent: 10, remainingPercent: 90, resetsAt: null },
+    weekly: { key: 'weekly', usedPercent: 5, remainingPercent: 95, resetsAt: null },
+    monthly: { key: 'monthly', usedPercent: 40, remainingPercent: 60, resetsAt: null },
+  }
+  const kimiRows = _internals.rowModels('kimi', withWeekly, t, 'zh')
+  assert.deepEqual(kimiRows.map((r) => r.key), ['rolling', 'monthly'])
+  const kimiTip = _internals.chipTooltip(withWeekly, 'kimi', t, 'zh', { now: Date.now() })
+  assert.ok(!kimiTip.includes('每周'), `Kimi tooltip must not mention weekly: ${kimiTip}`)
+
+  const goRows = _internals.rowModels('go', withWeekly, t, 'zh')
+  assert.deepEqual(goRows.map((r) => r.key), ['rolling', 'weekly', 'monthly'])
+  assert.ok(_internals.chipTooltip(withWeekly, 'go', t, 'zh', { now: Date.now() }).includes('每周剩 95%'))
+})
+
+test('Kimi 插件描述不再承诺周额度', async () => {
+  const zh = JSON.parse(await readFile(join(PACKAGE_DIR, 'locale', 'zh.json'), 'utf8'))
+  const en = JSON.parse(await readFile(join(PACKAGE_DIR, 'locale', 'en.json'), 'utf8'))
+  assert.ok(!zh.meta.description.includes('接口下发的每周'))
+  assert.ok(zh.meta.description.includes('不设周额度'))
+  assert.ok(!en.meta.description.includes('weekly window when served'))
+  assert.ok(en.meta.description.includes('no weekly quota window'))
 })

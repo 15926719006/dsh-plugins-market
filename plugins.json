@@ -389,8 +389,8 @@
         "zh": "套餐额度"
       },
       "description": {
-        "en": "A quota chip right next to your account name at the bottom-left, automatically avoiding host update/status buttons (like the update button) on the right side of the row. Click to open a popover with top tabs for OpenCode Go and Kimi. Kimi shows the 5-hour rolling window, weekly window when served, monthly shared pool (with Code share breakdown) and extra-usage wallet balance. The chip follows the active tab, remembers your last tab and keeps API keys in the Host process. If the legacy OpenCode Go Quota plugin is also enabled, its separate Go chip stays above the account row.",
-        "zh": "在左下角账号昵称右侧紧邻显示套餐额度徽章（自动避让右侧「新版本」等更新/状态按钮），点开弹层顶部可切换 OpenCode Go 与 Kimi。Kimi 展示 5 小时滚动、接口下发的每周、月度共享额度（含 Code 占比拆分）与加油包余额；徽章跟随当前 Tab 并记住上次选择，密钥只留在 Host 进程。若同时启用旧 OpenCode Go 额度插件，上方会多出一个 Go 徽章，可在插件页禁用旧的。"
+        "en": "A quota chip right next to your account name at the bottom-left, automatically avoiding host update/status buttons on the right side of the row. Click to open a popover with top tabs for OpenCode Go and Kimi. Kimi shows the 5-hour rolling window, monthly shared pool (with Code share breakdown) and extra-usage wallet balance (no weekly quota window); OpenCode Go shows rolling (5h), weekly and monthly windows. The chip follows the active tab, remembers your last tab and keeps API keys in the Host process.",
+        "zh": "在左下角账号昵称右侧紧邻显示套餐额度徽章（自动避让右侧「新版本」等更新/状态按钮），点开弹层顶部可切换 OpenCode Go 与 Kimi。Kimi 展示 5 小时滚动、月度共享额度（含 Code 占比拆分）与加油包余额（不设周额度）；OpenCode Go 展示 5 小时滚动、每周、每月三个窗口。徽章跟随当前 Tab 并记住上次选择，密钥只留在 Host 进程。"
       },
       "category": "tools",
       "labels": [

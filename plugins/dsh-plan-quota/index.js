@@ -31,7 +31,6 @@ const CREDENTIAL_REFS = {
 
 const CACHE_MS = 30_000
 const TIMEOUT_MS = 12_000
-const WEEKLY_STALE_GRACE_MS = 60_000
 /** Fixed-point units per cent used by Kimi's booster wallet (`amount` / `amountLeft`). */
 const FIXED_POINT_CENTS = 1_000_000
 
@@ -167,12 +166,11 @@ export function projectGoUsage(payload, now = Date.now()) {
  * Project Kimi `/coding/v1/usages` onto whitelisted windows and extraUsage.
  *
  * - `limit_5h` -> rolling (falls back to `limits[]` 300-minute detail)
- * - `limit_7d` -> weekly (falls back to top-level `usage` counts; omitted when
- *   `reset_time` is older than `now - 60s`, which guards against frozen legacy
- *   weekly buckets on newer plans)
  * - `limit_month_total` -> monthly shared pool; `limit_month_code` is only the
  *   Code-consumed share of that same pool, never a separate monthly limit
  * - `limit_month_code` alone -> `monthly` with `codeOnly: true` (no breakdown)
+ * Kimi never exposes a `weekly` window: historical `limit_7d` / top-level `usage`
+ * fields are ignored even when served by upstream.
  */
 export function projectKimiUsage(payload, now = Date.now()) {
   const data = isObj(payload) ? payload : {}
@@ -191,14 +189,6 @@ export function projectKimiUsage(payload, now = Date.now()) {
     if (fiveHour !== undefined) rolling = fromCountDetail('rolling', fiveHour.detail)
   }
   if (rolling !== null) windows.rolling = rolling
-
-  let weekly = projectRatioWindow('weekly', usages.limit_7d)
-  if (weekly === null && isObj(data.usage)) weekly = fromCountDetail('weekly', data.usage)
-  if (weekly !== null && weekly.resetsAt !== null) {
-    const resetMs = Date.parse(weekly.resetsAt)
-    if (Number.isFinite(resetMs) && resetMs < now - WEEKLY_STALE_GRACE_MS) weekly = null
-  }
-  if (weekly !== null) windows.weekly = weekly
 
   let monthly = projectRatioWindow('monthly', usages.limit_month_total)
   if (monthly !== null) {
@@ -222,7 +212,7 @@ export function projectKimiUsage(payload, now = Date.now()) {
   }
   if (monthly !== null) windows.monthly = monthly
 
-  if (windows.rolling === undefined && windows.weekly === undefined && windows.monthly === undefined) {
+  if (windows.rolling === undefined && windows.monthly === undefined) {
     throw new Error('kimi usage response has no usable windows')
   }
 

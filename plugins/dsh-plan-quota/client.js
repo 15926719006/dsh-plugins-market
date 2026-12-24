@@ -202,7 +202,7 @@ window.__ModuleLoader__.load({
         count += 1
       }
       const weekRem = remOf(windows.weekly)
-      if (weekRem !== null) {
+      if (plan !== 'kimi' && weekRem !== null) {
         segs.push(t('chip.tip.weekly', { value: weekRem }))
         count += 1
       }
@@ -285,6 +285,7 @@ window.__ModuleLoader__.load({
       for (const key of WINDOW_ORDER) {
         const entry = windows[key]
         if (entry === null || typeof entry !== 'object') continue
+        if (key === 'weekly' && isKimi) continue
         const usedRaw = finiteOrNull(entry.usedPercent)
         const remRaw = finiteOrNull(entry.remainingPercent)
         const remaining =
